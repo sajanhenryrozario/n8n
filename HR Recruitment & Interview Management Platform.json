@@ -1,0 +1,1004 @@
+{
+  "name": "HR Recruitment & Interview Management Platform",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## HR Recruitment & Interview Management Platform (Master Workflow)\n1. **Module 1-3**: Form Trigger ingests JD + PDF Resumes -> Extract PDF -> Groq AI ATS & Insights -> Weighted Score -> Postgres -> Top-N Shortlist + Email.\n2. **Module 4-5**: POST `/webhook/hr-api` handles Interview Scheduling, Pipeline Stage updates, and Portal Dashboard JSON.\n3. **Module 6**: Daily 08:00 Schedule refreshes `analytics` KPIs for Metabase (`http://localhost:3000`).",
+        "color": 4
+      },
+      "id": "1f146c22-10b1-4bde-bee9-bfd83fd64847",
+      "name": "Sticky Note 3ee6b354",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1136,
+        1536
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "AI HR Recruitment Intake",
+        "formDescription": "Upload a Job Description and multiple candidate PDF resumes to run AI ATS scoring and Top-N shortlisting.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Job Title",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Department",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Job Description Text",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Top N Candidates",
+              "fieldType": "number",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "HR Notification Email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Candidate Resumes (PDF)",
+              "fieldType": "file",
+              "acceptFileTypes": ".pdf",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "570bc14a-2164-4ebe-af26-ed32ff265ab8",
+      "name": "HR Upload JD & Resumes Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        272
+      ],
+      "webhookId": "03674b7e-2e7a-4996-8fdd-8c792ce7ec7c"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO jobs (title, department, jd_text, top_n_required, hr_email) VALUES ($1, $2, $3, $4, $5) RETURNING job_id, title, department, jd_text, top_n_required, hr_email;",
+        "options": {
+          "queryReplacement": "={{ [$json[\"Job Title\"], $json[\"Department\"], $json[\"Job Description Text\"], Number($json[\"Top N Candidates\"] || 5), $json[\"HR Notification Email\"]] }}"
+        }
+      },
+      "id": "467d7583-4c82-46cc-a4f2-7fca013bdb9a",
+      "name": "Save Job Description",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        272,
+        384
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $input.first().json;\nconst formItem = $(\"HR Upload JD & Resumes Form\").first();\nconst binaries = formItem.binary || {};\nconst results = [];\nfor (const key of Object.keys(binaries)) {\n  const fileObj = binaries[key];\n  results.push({\n    json: {\n      job_id: job.job_id,\n      job_title: job.title,\n      jd_text: job.jd_text,\n      top_n_required: job.top_n_required,\n      hr_email: job.hr_email,\n      file_name: fileObj.fileName || (key + \".pdf\")\n    },\n    binary: { data: fileObj }\n  });\n}\nreturn results;"
+      },
+      "id": "a84b4c07-8f86-48df-8ad6-8c86d911b157",
+      "name": "Split Uploaded Resumes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ranked AS (SELECT s.candidate_id, s.job_id, s.overall_fit_score, DENSE_RANK() OVER (PARTITION BY s.job_id ORDER BY s.overall_fit_score DESC, s.ats_score DESC) AS rank_position, j.top_n_required FROM ats_scores s JOIN jobs j ON j.job_id = s.job_id WHERE s.job_id = $1), upserted AS (INSERT INTO candidate_rankings (job_id, candidate_id, rank_position, final_score, is_shortlisted) SELECT job_id, candidate_id, rank_position, overall_fit_score, (rank_position <= top_n_required) FROM ranked ON CONFLICT (job_id, candidate_id) DO UPDATE SET rank_position = EXCLUDED.rank_position, final_score = EXCLUDED.final_score, is_shortlisted = EXCLUDED.is_shortlisted, ranked_at = NOW() RETURNING candidate_id, rank_position, final_score, is_shortlisted), upd_cand AS (UPDATE candidates c SET current_stage = CASE WHEN u.is_shortlisted THEN 'Shortlisted' ELSE 'Rejected' END, updated_at = NOW() FROM upserted u WHERE c.candidate_id = u.candidate_id) SELECT u.rank_position, c.full_name, c.email, u.final_score, u.is_shortlisted, a.hiring_recommendation, a.why_matches FROM upserted u JOIN candidates c ON c.candidate_id = u.candidate_id JOIN ats_scores a ON a.candidate_id = u.candidate_id AND a.job_id = $1 ORDER BY u.rank_position ASC;",
+        "options": {
+          "queryReplacement": "={{ [$(\"Save Job Description\").first().json.job_id] }}"
+        }
+      },
+      "id": "1f87d192-80e1-4c6f-980b-62e50136b716",
+      "name": "Rank All & Shortlist Top N",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1024,
+        128
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.is_shortlisted }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a5c6c356-e263-47bd-b5c9-f77ec2656efd",
+      "name": "Is Candidate Shortlisted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1248,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "hr-platform@localhost.local",
+        "toEmail": "={{ $json.email }}",
+        "subject": "=Shortlisted for {{ $(\"Save Job Description\").first().json.title }}",
+        "emailFormat": "text",
+        "text": "=Hi {{ $json.full_name }},\n\nCongratulations! You have been shortlisted (Rank #{{ $json.rank_position }}) for {{ $(\"Save Job Description\").first().json.title }}. Our HR team will send your interview slot shortly.\n\nBest regards,\nHR Team",
+        "options": {}
+      },
+      "id": "7cadbf5e-8e99-4bb3-a70e-4b186a02f87f",
+      "name": "Email Shortlisted Notification",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1472,
+        128
+      ],
+      "webhookId": "a6e22935-fe3d-4996-b8b7-720203a84f06",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "id": "81069b80-7466-42e9-a9bb-b438647cc401",
+      "name": "Extract Resume PDF Text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1136,
+        192
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst meta = $(\"Loop Each Resume\").first().json;\nconst resumeText = (item.text || \"\").replace(/\\s+/g, \" \").trim().slice(0, 12000);\nconst jdText = (meta.jd_text || \"\").slice(0, 5000);\nconst systemPrompt = \"You are a strict ATS resume parser and technical recruiter. Return ONLY valid JSON with keys: full_name, email, phone, years_experience (number), education (string), skills (array of lowercase strings), certifications (array of strings), projects (array of strings), skill_match_pct (0-100), experience_match_pct (0-100), project_relevance_pct (0-100), education_match_pct (0-100), keyword_density_pct (0-100), why_matches (string), missing_skills (array of strings), strengths (array of strings), weaknesses (array of strings), interview_focus_areas (array of strings), hiring_recommendation (Strong Hire|Hire|Consider|Reject).\";\nconst userPrompt = \"JOB DESCRIPTION:\\n\" + jdText + \"\\n\\nCANDIDATE RESUME (\" + meta.file_name + \"):\\n\" + resumeText;\nreturn [{ json: { ...meta, resume_text: resumeText, groq_body: { model: \"llama-3.3-70b-versatile\", temperature: 0.1, response_format: { type: \"json_object\" }, messages: [{ role: \"system\", content: systemPrompt }, { role: \"user\", content: userPrompt }] } } }];"
+      },
+      "id": "a1da890f-61f3-4aee-a9bb-612b15c47026",
+      "name": "Prepare Groq ATS Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1504,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completio",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "83c18180-36a9-4293-b107-0b014bccd1c4",
+      "name": "Groq AI Resume & ATS Analyzer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1728,
+        128
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "groqApi": {
+          "id": "iW1ZkfITj78LwNk1",
+          "name": "Groq account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst ctx = $(\"Prepare Groq ATS Prompt\").first().json;\nlet raw = resp.choices?.[0]?.message?.content || \"{}\";\nraw = raw.replace(/^```json\\s*/i, \"\").replace(/```$/i, \"\").trim();\nconst ai = JSON.parse(raw);\nconst clamp = (v) => Math.max(0, Math.min(100, Number(v) || 0));\nconst skill = clamp(ai.skill_match_pct);\nconst exp = clamp(ai.experience_match_pct);\nconst proj = clamp(ai.project_relevance_pct);\nconst edu = clamp(ai.education_match_pct);\nconst kw = clamp(ai.keyword_density_pct);\nconst atsScore = Number((skill * 0.40 + exp * 0.25 + proj * 0.15 + edu * 0.10 + kw * 0.10).toFixed(2));\nconst overallFit = Number((atsScore * 0.85 + Math.min(100, (ai.strengths?.length || 1) * 20) * 0.15).toFixed(2));\nreturn [{ json: {\n  job_id: ctx.job_id,\n  file_name: ctx.file_name,\n  resume_text: ctx.resume_text,\n  full_name: ai.full_name || ctx.file_name.replace(/\\.pdf$/i, \"\"),\n  email: (ai.email || (\"unknown_\" + Date.now() + \"@localhost.local\")).toLowerCase(),\n  phone: ai.phone || \"\",\n  years_experience: Number(ai.years_experience) || 0,\n  education: ai.education || \"\",\n  skills: Array.isArray(ai.skills) ? ai.skills : [],\n  certifications: Array.isArray(ai.certifications) ? ai.certifications : [],\n  projects: Array.isArray(ai.projects) ? ai.projects : [],\n  ats_score: atsScore,\n  skill_match_pct: skill,\n  experience_match_pct: exp,\n  project_relevance_pct: proj,\n  education_match_pct: edu,\n  overall_fit_score: overallFit,\n  why_matches: ai.why_matches || \"\",\n  missing_skills: Array.isArray(ai.missing_skills) ? ai.missing_skills : [],\n  strengths: Array.isArray(ai.strengths) ? ai.strengths : [],\n  weaknesses: Array.isArray(ai.weaknesses) ? ai.weaknesses : [],\n  interview_focus_areas: Array.isArray(ai.interview_focus_areas) ? ai.interview_focus_areas : [],\n  hiring_recommendation: ai.hiring_recommendation || \"Consider\"\n} }];"
+      },
+      "id": "1d830d8f-65d2-4d74-bdd7-2888fc82d152",
+      "name": "Parse AI & Compute Weighted ATS Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1952,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH cand AS (INSERT INTO candidates (job_id, full_name, email, phone, years_experience, education, current_stage) VALUES ($1, $2, $3, $4, $5, $6, 'Screening') ON CONFLICT (job_id, email) DO UPDATE SET full_name = EXCLUDED.full_name, years_experience = EXCLUDED.years_experience, updated_at = NOW() RETURNING candidate_id), res AS (INSERT INTO resumes (candidate_id, job_id, file_name, raw_text, parsed_certifications, parsed_projects) SELECT candidate_id, $1, $7, $8, $9::jsonb, $10::jsonb FROM cand RETURNING resume_id, candidate_id), sc AS (INSERT INTO ats_scores (candidate_id, job_id, ats_score, skill_match_pct, experience_match_pct, project_relevance_pct, education_match_pct, overall_fit_score, why_matches, missing_skills, strengths, weaknesses, interview_focus_areas, hiring_recommendation) SELECT candidate_id, $1, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, $21::jsonb, $22 FROM cand RETURNING score_id, candidate_id), st AS (INSERT INTO candidate_status (candidate_id, job_id, stage, changed_by, notes) SELECT candidate_id, $1, 'Screening', 'AI-ATS', 'Automated ATS evaluation completed' FROM cand) SELECT candidate_id FROM cand;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id, $json.full_name, $json.email, $json.phone, $json.years_experience, $json.education, $json.file_name, $json.resume_text, JSON.stringify($json.certifications), JSON.stringify($json.projects), $json.ats_score, $json.skill_match_pct, $json.experience_match_pct, $json.project_relevance_pct, $json.education_match_pct, $json.overall_fit_score, $json.why_matches, JSON.stringify($json.missing_skills), JSON.stringify($json.strengths), JSON.stringify($json.weaknesses), JSON.stringify($json.interview_focus_areas), $json.hiring_recommendation] }}"
+        }
+      },
+      "id": "9c5f7cc2-d048-4826-a000-f2f04856bc31",
+      "name": "Store Candidate, Resume & ATS Score",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2176,
+        80
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 1.5
+      },
+      "id": "cea5ef8e-2bff-4aa8-9977-546d428ba8ca",
+      "name": "Groq Free-Tier Pace (1.5s)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2400,
+        272
+      ],
+      "webhookId": "5536f173-68d1-40f7-82ad-f62221ee03b8"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "dec480ed-1f5b-41f4-9f69-2fb23385479f",
+      "name": "Loop Each Resume",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        752,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_error_logs (workflow_name, node_name, error_message, payload) VALUES ($1, $2, $3, $4::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$workflow.name, \"Resume Processing\", $json.error?.message || \"Extraction or Groq API error\", JSON.stringify($json)] }}"
+        }
+      },
+      "id": "296432e5-7d83-45a5-b273-9c66dcdb53a5",
+      "name": "Log Resume Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1952,
+        288
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hr-api",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "5246f9c7-2bd0-44b1-b42e-c248282ee6b6",
+      "name": "HR Operations API (POST /hr-api)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        800
+      ],
+      "webhookId": "dbc6a050-90f2-4e20-8cdd-b50e932b2627"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "schedule_interview"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "update_status"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "get_dashboard_data"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Invalid Action"
+        }
+      },
+      "id": "c4853485-617c-495b-87f8-a92f31650bae",
+      "name": "Route HR Operation",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        224,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH locked_slot AS (UPDATE interview_slots SET is_booked = TRUE, booked_candidate_id = $1 WHERE slot_id = $2 AND is_booked = FALSE RETURNING slot_id, slot_start, slot_end, interviewer_name, meeting_room), ins AS (INSERT INTO interviews (candidate_id, job_id, slot_id, interviewer_name, scheduled_start, scheduled_end, status) SELECT $1, $3, slot_id, interviewer_name, slot_start, slot_end, 'Scheduled' FROM locked_slot RETURNING interview_id, scheduled_start, scheduled_end, interviewer_name), upd AS (UPDATE candidates SET current_stage = 'Interview', updated_at = NOW() WHERE candidate_id = $1 RETURNING full_name, email), log_st AS (INSERT INTO candidate_status (candidate_id, job_id, stage, changed_by, notes) VALUES ($1, $3, 'Interview Scheduled', 'HR', 'Interview slot booked')) SELECT i.interview_id, i.scheduled_start, i.scheduled_end, i.interviewer_name, u.full_name, u.email FROM ins i CROSS JOIN upd u;",
+        "options": {
+          "queryReplacement": "={{ [Number($json.body?.candidate_id), Number($json.body?.slot_id), Number($json.body?.job_id)] }}"
+        }
+      },
+      "id": "ddd4e733-5cdf-48d7-a560-0b7e054a384c",
+      "name": "Book Slot & Create Interview",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        640
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "hr-platform@localhost.local",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Interview Scheduled — Confirmation",
+        "emailFormat": "text",
+        "text": "=Hi {{ $json.full_name }},\n\nYour interview is confirmed with {{ $json.interviewer_name }} at {{ $json.scheduled_start }}.\n\nBest regards,\nHR Team",
+        "options": {}
+      },
+      "id": "b88e36b5-46aa-46e6-afb6-2697640ba514",
+      "name": "Send Interview Invite Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        720,
+        640
+      ],
+      "webhookId": "bb8f40a1-f1d5-46a8-9f29-17b779cfb425",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, interview: $(\"Book Slot & Create Interview\").first().json }) }}",
+        "options": {}
+      },
+      "id": "a9f6d2ef-9703-4eff-9603-b5ba17be7bae",
+      "name": "Return Interview Confirmation",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        944,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (UPDATE candidates SET current_stage = $2, updated_at = NOW() WHERE candidate_id = $1 RETURNING candidate_id, job_id, full_name, current_stage), log_st AS (INSERT INTO candidate_status (candidate_id, job_id, stage, changed_by, notes) SELECT candidate_id, job_id, $2, 'HR', $3 FROM upd) SELECT * FROM upd;",
+        "options": {
+          "queryReplacement": "={{ [Number($json.body?.candidate_id), $json.body?.new_stage, $json.body?.notes || \"Stage updated by HR\"] }}"
+        }
+      },
+      "id": "6f0bdb4d-9079-4117-962c-f1c6ba525758",
+      "name": "Update Candidate Pipeline Stage",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        832
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, candidate: $json }) }}",
+        "options": {}
+      },
+      "id": "cb1e9d0e-a04c-4fc9-95e9-68fd4753e0d1",
+      "name": "Return Stage Update JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        832
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object('candidates', (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT c.candidate_id, c.job_id, j.title AS job_title, c.full_name, c.email, c.current_stage, r.rank_position, r.is_shortlisted, a.ats_score, a.skill_match_pct, a.overall_fit_score, a.hiring_recommendation, a.why_matches, a.missing_skills FROM candidates c JOIN jobs j ON j.job_id = c.job_id LEFT JOIN candidate_rankings r ON r.candidate_id = c.candidate_id LEFT JOIN ats_scores a ON a.candidate_id = c.candidate_id ORDER BY r.rank_position ASC NULLS LAST) t), 'open_slots', (SELECT COALESCE(json_agg(s), '[]'::json) FROM (SELECT slot_id, slot_start, slot_end, interviewer_name, meeting_room FROM interview_slots WHERE is_booked = FALSE AND slot_start > NOW() ORDER BY slot_start ASC) s), 'stage_counts', (SELECT COALESCE(json_agg(sc), '[]'::json) FROM (SELECT current_stage, COUNT(*)::int AS count FROM candidates GROUP BY current_stage) sc)) AS dashboard;",
+        "options": {}
+      },
+      "id": "2318b76e-d859-4773-b980-713157f4d31e",
+      "name": "Fetch Pipeline, Shortlist & Slots",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        608,
+        896
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.dashboard) }}",
+        "options": {}
+      },
+      "id": "61fe9146-02da-40b1-844f-cbca9ec25a1e",
+      "name": "Return Dashboard JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        976,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": false, \"error\": \"Unknown action. Supported: schedule_interview, update_status, get_dashboard_data\"}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "93c41368-f27f-425e-a6da-f0eb4aca5732",
+      "name": "Return 400 Invalid Action",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        608,
+        1088
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "107ee7f6-7e73-467b-8a52-b811e751e353",
+      "name": "Daily Analytics Snapshot (08:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO analytics (snapshot_date, total_applicants, shortlisted_count, rejected_count, interviews_scheduled, offers_selected, avg_ats_score, interview_conversion_pct, offer_conversion_pct, avg_time_to_hire_days) SELECT CURRENT_DATE, COUNT(*), COUNT(*) FILTER (WHERE current_stage IN ('Shortlisted','Interview','Final Round','Selected')), COUNT(*) FILTER (WHERE current_stage = 'Rejected'), (SELECT COUNT(*) FROM interviews), COUNT(*) FILTER (WHERE current_stage = 'Selected'), COALESCE((SELECT ROUND(AVG(ats_score), 2) FROM ats_scores), 0), ROUND(100.0 * NULLIF((SELECT COUNT(DISTINCT candidate_id) FROM interviews), 0) / NULLIF(COUNT(*), 0), 2), ROUND(100.0 * NULLIF(COUNT(*) FILTER (WHERE current_stage = 'Selected'), 0) / NULLIF((SELECT COUNT(DISTINCT candidate_id) FROM interviews), 0), 2), COALESCE((SELECT ROUND(AVG(EXTRACT(EPOCH FROM (updated_at - created_at)) / 86400.0), 2) FROM candidates WHERE current_stage = 'Selected'), 0) FROM candidates ON CONFLICT (snapshot_date) DO UPDATE SET total_applicants = EXCLUDED.total_applicants, shortlisted_count = EXCLUDED.shortlisted_count, rejected_count = EXCLUDED.rejected_count, interviews_scheduled = EXCLUDED.interviews_scheduled, offers_selected = EXCLUDED.offers_selected, avg_ats_score = EXCLUDED.avg_ats_score, interview_conversion_pct = EXCLUDED.interview_conversion_pct, offer_conversion_pct = EXCLUDED.offer_conversion_pct, avg_time_to_hire_days = EXCLUDED.avg_time_to_hire_days;",
+        "options": {}
+      },
+      "id": "ff3b6750-f682-405c-aafc-8f1403cb1831",
+      "name": "Compute Daily HR Analytics KPIs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        272,
+        1440
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "0cdf5a73-1545-42a7-8532-cfdfc7e3d9cc",
+      "name": "Global Error Handler",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1536
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_error_logs (workflow_name, node_name, error_message, payload) VALUES ($1, $2, $3, $4::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow?.name || \"HR Master\", $json.execution?.lastNodeExecuted || \"Unknown\", $json.execution?.error?.message || \"Unhandled error\", JSON.stringify($json)] }}"
+        }
+      },
+      "id": "915157a8-6b73-4985-aea5-adec56ff23e1",
+      "name": "Persist Global Error to Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        224,
+        1536
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "HR Upload JD & Resumes Form": {
+      "main": [
+        [
+          {
+            "node": "Save Job Description",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Job Description": {
+      "main": [
+        [
+          {
+            "node": "Split Uploaded Resumes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Uploaded Resumes": {
+      "main": [
+        [
+          {
+            "node": "Loop Each Resume",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank All & Shortlist Top N": {
+      "main": [
+        [
+          {
+            "node": "Is Candidate Shortlisted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Candidate Shortlisted?": {
+      "main": [
+        [
+          {
+            "node": "Email Shortlisted Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Resume PDF Text": {
+      "main": [
+        [
+          {
+            "node": "Prepare Groq ATS Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Resume Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Groq ATS Prompt": {
+      "main": [
+        [
+          {
+            "node": "Groq AI Resume & ATS Analyzer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq AI Resume & ATS Analyzer": {
+      "main": [
+        [
+          {
+            "node": "Parse AI & Compute Weighted ATS Score",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Resume Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI & Compute Weighted ATS Score": {
+      "main": [
+        [
+          {
+            "node": "Store Candidate, Resume & ATS Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Candidate, Resume & ATS Score": {
+      "main": [
+        [
+          {
+            "node": "Groq Free-Tier Pace (1.5s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Free-Tier Pace (1.5s)": {
+      "main": [
+        [
+          {
+            "node": "Loop Each Resume",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Each Resume": {
+      "main": [
+        [
+          {
+            "node": "Rank All & Shortlist Top N",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Resume PDF Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Resume Error": {
+      "main": [
+        [
+          {
+            "node": "Loop Each Resume",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HR Operations API (POST /hr-api)": {
+      "main": [
+        [
+          {
+            "node": "Route HR Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route HR Operation": {
+      "main": [
+        [
+          {
+            "node": "Book Slot & Create Interview",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Candidate Pipeline Stage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Pipeline, Shortlist & Slots",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return 400 Invalid Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Book Slot & Create Interview": {
+      "main": [
+        [
+          {
+            "node": "Send Interview Invite Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Interview Invite Email": {
+      "main": [
+        [
+          {
+            "node": "Return Interview Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Candidate Pipeline Stage": {
+      "main": [
+        [
+          {
+            "node": "Return Stage Update JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Pipeline, Shortlist & Slots": {
+      "main": [
+        [
+          {
+            "node": "Return Dashboard JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Analytics Snapshot (08:00)": {
+      "main": [
+        [
+          {
+            "node": "Compute Daily HR Analytics KPIs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Global Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Persist Global Error to Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Kolkata",
+    "executionTimeout": 600,
+    "availableInMCP": true
+  },
+  "versionId": "0ec3318a-fd98-4960-9dfc-977eb3642b98",
+  "meta": {
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "templateCredsSetupCompleted": true,
+    "instanceId": "75b04ff0b0c0627bce3d956ec396058d2a24c67cb90ae0af48557143d88fae08"
+  },
+  "nodeGroups": [
+    {
+      "id": "7bbedd67-cb70-42e7-b4c0-e4a2d26a9f5d",
+      "name": "Module 1-3: AI Resume Analyzer & Scoring",
+      "nodeIds": [
+        "467d7583-4c82-46cc-a4f2-7fca013bdb9a",
+        "a84b4c07-8f86-48df-8ad6-8c86d911b157"
+      ],
+      "description": "Stores JD in Postgres and splits multi-file PDF resumes for batch AI evaluation"
+    },
+    {
+      "id": "3f187e4a-2b94-4e68-9011-ca1146ec9c20",
+      "name": "Module 2: Top-N Ranking & Shortlist",
+      "nodeIds": [
+        "1f87d192-80e1-4c6f-980b-62e50136b716",
+        "a5c6c356-e263-47bd-b5c9-f77ec2656efd",
+        "7cadbf5e-8e99-4bb3-a70e-4b186a02f87f"
+      ],
+      "description": "Ranks candidates via SQL DENSE_RANK(), promotes Top N, and notifies shortlisted talent"
+    },
+    {
+      "id": "00b6a086-e5ee-4254-8ef1-12c212bb149e",
+      "name": "Module 4: Interview Scheduler",
+      "nodeIds": [
+        "ddd4e733-5cdf-48d7-a560-0b7e054a384c",
+        "b88e36b5-46aa-46e6-afb6-2697640ba514",
+        "a9f6d2ef-9703-4eff-9603-b5ba17be7bae"
+      ],
+      "description": "Atomically locks an available interview slot, records the interview, and sends email"
+    },
+    {
+      "id": "fbdc4b94-6ed6-48e9-a34a-b25908a35c6f",
+      "name": "Module 5: Pipeline Stage Manager",
+      "nodeIds": [
+        "6f0bdb4d-9079-4117-962c-f1c6ba525758",
+        "cb1e9d0e-a04c-4fc9-95e9-68fd4753e0d1"
+      ],
+      "description": "Transitions candidates across recruitment stages with audit logging"
+    },
+    {
+      "id": "de3568d3-dd0e-402a-8a9a-a318ddb1f3da",
+      "name": "Module 6: Analytics Snapshot",
+      "nodeIds": [
+        "ff3b6750-f682-405c-aafc-8f1403cb1831"
+      ],
+      "description": "Refreshes daily HR KPIs and conversion metrics in Postgres for Metabase"
+    }
+  ],
+  "id": "u6URJjExsloljhMW",
+  "tags": []
+}

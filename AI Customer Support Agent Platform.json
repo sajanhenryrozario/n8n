@@ -1,0 +1,933 @@
+{
+  "name": "AI Customer Support Agent Platform",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AI Customer Support Agent Platform (Master Workflow)\n1. **Ticket Intake (`Form Trigger`)**: Validate -> Ticket ID -> Customer History -> Groq AI (Category, Priority, Sentiment, Risk, Draft Reply) -> Auto-Assign Team -> Store in Postgres -> Auto-Reply Email -> Auto-Escalate if Critical/Angry.\n2. **Support Agent API (`POST /webhook/support-api`)**: Serves Agent Dashboard, updates lifecycle stages, and sends agent replies.\n3. **Hourly SLA & Analytics (`Schedule Trigger`)**: Escalates overdue tickets and refreshes `ticket_analytics` for Metabase.",
+        "color": 5
+      },
+      "id": "909a8fe3-7574-4222-b5d8-786200f13db3",
+      "name": "Sticky Note 8581a73a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1072,
+        1120
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Submit a Support Ticket",
+        "formDescription": "Tell us about your issue. Our AI Support Agent will classify, prioritize, and respond immediately.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Full Name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Product",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Web App"
+                  },
+                  {
+                    "option": "Mobile App"
+                  },
+                  {
+                    "option": "Billing & Subscriptions"
+                  },
+                  {
+                    "option": "API Platform"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Issue Category",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Technical Issue"
+                  },
+                  {
+                    "option": "Billing"
+                  },
+                  {
+                    "option": "Account"
+                  },
+                  {
+                    "option": "Refund"
+                  },
+                  {
+                    "option": "Feature Request"
+                  },
+                  {
+                    "option": "Complaint"
+                  },
+                  {
+                    "option": "General Inquiry"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Description",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Attachment",
+              "fieldType": "file",
+              "multipleFiles": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7ec9e855-90c7-41bf-996c-4ed0f99ac927",
+      "name": "Customer Ticket Portal Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "84983ea5-9ac3-487a-b7a9-4c681f8485ff"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst bin = $input.first().binary || {};\nconst name = String(raw[\"Full Name\"] || raw.name || \"Customer\").trim();\nconst email = String(raw.Email || raw.email || \"\").trim().toLowerCase();\nconst product = String(raw.Product || raw.product || \"Web App\").trim();\nconst submittedCategory = String(raw[\"Issue Category\"] || raw.category || \"General Inquiry\").trim();\nconst description = String(raw.Description || raw.description || \"\").trim();\nif (!email || !description) {\n  throw new Error(\"Validation failed: Email and Description are required.\");\n}\nconst rand = Math.floor(1000 + Math.random() * 9000);\nconst ticketCode = \"TKT-\" + new Date().toISOString().slice(0,10).replace(/-/g,\"\") + \"-\" + rand;\nconst attachmentName = bin.Attachment?.fileName || Object.values(bin)[0]?.fileName || null;\nreturn [{ json: { full_name: name, email, product, submitted_category: submittedCategory, description, ticket_code: ticketCode, attachment_name: attachmentName } }];"
+      },
+      "id": "a147c4ef-396f-4951-97f4-60e78b64805d",
+      "name": "Validate Input & Generate Ticket ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO customers (full_name, email, total_tickets) VALUES ($1, $2, 1) ON CONFLICT (email) DO UPDATE SET full_name = EXCLUDED.full_name, total_tickets = customers.total_tickets + 1, updated_at = NOW() RETURNING customer_id, total_tickets, complaint_count;",
+        "options": {
+          "queryReplacement": "={{ [$json.full_name, $json.email] }}"
+        }
+      },
+      "id": "7a2a04ce-af3b-41a0-9618-699ef3db5ba6",
+      "name": "Upsert Customer & Fetch History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        128
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cust = $input.first().json;\nconst t = $(\"Validate Input & Generate Ticket ID\").first().json;\nconst systemPrompt = \"You are a Senior Customer Support Triage AI. Analyze the ticket and return ONLY a valid JSON object with keys: ai_category (Technical Issue|Billing|Account|Refund|Feature Request|Complaint|General Inquiry), category_confidence (0-100), priority (Low|Medium|High|Critical), sentiment (Positive|Neutral|Frustrated|Angry), satisfaction_risk_score (0-100), risk_level (Low|Medium|High), escalation_recommended (boolean), escalation_level (None|Level 1|Level 2|Manager), escalation_reason (string), ai_response (empathetic, concise, professional reply referencing the Ticket ID and next step).\";\nconst userPrompt = \"Ticket ID: \" + t.ticket_code + \"\\nCustomer: \" + t.full_name + \" (Prior Tickets: \" + cust.total_tickets + \", Prior Complaints: \" + cust.complaint_count + \")\\nProduct: \" + t.product + \"\\nUser Selected Category: \" + t.submitted_category + \"\\nIssue Description: \" + t.description;\nreturn [{ json: { ...t, customer_id: cust.customer_id, total_tickets: cust.total_tickets, complaint_count: cust.complaint_count, groq_body: { model: \"llama-3.3-70b-versatile\", temperature: 0.15, response_format: { type: \"json_object\" }, messages: [{ role: \"system\", content: systemPrompt }, { role: \"user\", content: userPrompt }] } } }];"
+      },
+      "id": "d82d199d-499e-4673-9c4d-da44d8c714a4",
+      "name": "Build Groq Triage & Response Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "2fb9913a-6de7-4623-8561-2a494f2977ef",
+      "name": "Groq AI Classify, Sentiment & Draft Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        944,
+        128
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "groqApi": {
+          "id": "iW1ZkfITj78LwNk1",
+          "name": "Groq account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst ctx = $(\"Build Groq Triage & Response Prompt\").first().json;\nlet raw = resp.choices?.[0]?.message?.content || \"{}\";\nraw = raw.replace(/^```json\\s*/i, \"\").replace(/```$/i, \"\").trim();\nconst ai = JSON.parse(raw);\nconst deptMap = {\n  \"Technical Issue\": \"Technical Team\",\n  \"Billing\": \"Finance Team\",\n  \"Refund\": \"Refund Team\",\n  \"Account\": \"Account Team\",\n  \"Feature Request\": \"Product Team\",\n  \"Complaint\": \"Customer Success\",\n  \"General Inquiry\": \"General Support\"\n};\nconst validCats = Object.keys(deptMap);\nconst aiCategory = validCats.includes(ai.ai_category) ? ai.ai_category : (validCats.includes(ctx.submitted_category) ? ctx.submitted_category : \"General Inquiry\");\nconst assignedDept = deptMap[aiCategory] || \"General Support\";\nconst validPrio = [\"Low\",\"Medium\",\"High\",\"Critical\"];\nconst priority = validPrio.includes(ai.priority) ? ai.priority : \"Medium\";\nconst validSent = [\"Positive\",\"Neutral\",\"Frustrated\",\"Angry\"];\nconst sentiment = validSent.includes(ai.sentiment) ? ai.sentiment : \"Neutral\";\nconst riskScore = Math.max(0, Math.min(100, Number(ai.satisfaction_risk_score) || 30));\nconst riskLevel = riskScore >= 70 ? \"High\" : (riskScore >= 40 ? \"Medium\" : \"Low\");\nconst shouldEscalate = priority === \"Critical\" || sentiment === \"Angry\" || Number(ctx.complaint_count) >= 2 || Boolean(ai.escalation_recommended);\nlet escLevel = \"None\";\nlet escReason = \"\";\nif (shouldEscalate) {\n  if (priority === \"Critical\" || (sentiment === \"Angry\" && Number(ctx.complaint_count) >= 2)) {\n    escLevel = \"Manager\";\n  } else if (priority === \"High\" || sentiment === \"Angry\") {\n    escLevel = \"Level 2\";\n  } else {\n    escLevel = \"Level 1\";\n  }\n  escReason = ai.escalation_reason || (\"Auto-escalated: Priority=\" + priority + \", Sentiment=\" + sentiment);\n}\nreturn [{ json: {\n  ...ctx,\n  ai_category: aiCategory,\n  category_confidence: Math.max(0, Math.min(100, Number(ai.category_confidence) || 85)),\n  priority,\n  sentiment,\n  satisfaction_risk_score: riskScore,\n  risk_level: riskLevel,\n  assigned_department: assignedDept,\n  is_escalated: shouldEscalate,\n  escalation_level: escLevel,\n  escalation_reason: escReason,\n  ai_response: ai.ai_response || (\"Thank you for contacting support. Your issue has been logged under \" + ctx.ticket_code + \" and assigned to our \" + assignedDept + \".\")\n} }];"
+      },
+      "id": "3169ba7f-3425-4841-9d73-1cda6c3d6c46",
+      "name": "Apply Assignment & Escalation Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins_t AS (INSERT INTO tickets (ticket_code, customer_id, product, submitted_category, ai_category, category_confidence, priority, sentiment, satisfaction_risk_score, risk_level, description, attachment_name, current_status, assigned_department, is_escalated, escalation_level) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'Assigned', $13, $14, $15) RETURNING ticket_id, ticket_code), ins_st AS (INSERT INTO ticket_status (ticket_id, status, changed_by, notes) SELECT ticket_id, 'Assigned', 'AI-Triage', 'Auto-classified and assigned to ' || $13 FROM ins_t), ins_asgn AS (INSERT INTO ticket_assignments (ticket_id, department, assigned_reason) SELECT ticket_id, $13, 'AI Category: ' || $5 || ' (' || $6 || '%)' FROM ins_t), ins_resp AS (INSERT INTO ticket_responses (ticket_id, responder_type, responder_name, message_text, is_sent) SELECT ticket_id, 'AI_DRAFT', 'Groq AI Support Agent', $16, TRUE FROM ins_t), upd_cust AS (UPDATE customers SET complaint_count = complaint_count + CASE WHEN $5 = 'Complaint' OR $8 = 'Angry' THEN 1 ELSE 0 END WHERE customer_id = $2) SELECT ticket_id, ticket_code FROM ins_t;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_code, $json.customer_id, $json.product, $json.submitted_category, $json.ai_category, $json.category_confidence, $json.priority, $json.sentiment, $json.satisfaction_risk_score, $json.risk_level, $json.description, $json.attachment_name, $json.assigned_department, $json.is_escalated, $json.escalation_level, $json.ai_response] }}"
+        }
+      },
+      "id": "d52552e6-f82b-4afa-9c72-c48fde41f918",
+      "name": "Store Ticket, Assignment & AI Draft",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1392,
+        128
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "support@localhost.local",
+        "toEmail": "={{ $(\"Apply Assignment & Escalation Rules\").first().json.email }}",
+        "subject": "=[{{ $json.ticket_code }}] We received your support request",
+        "emailFormat": "text",
+        "text": "=Hi {{ $(\"Apply Assignment & Escalation Rules\").first().json.full_name }},\n\n{{ $(\"Apply Assignment & Escalation Rules\").first().json.ai_response }}\n\nTicket ID: {{ $json.ticket_code }}\nAssigned Team: {{ $(\"Apply Assignment & Escalation Rules\").first().json.assigned_department }}\nPriority: {{ $(\"Apply Assignment & Escalation Rules\").first().json.priority }}\n\nBest regards,\nAI Customer Support Team",
+        "options": {}
+      },
+      "id": "be900f9d-4a39-47ae-8d6b-598e05acc0f6",
+      "name": "Send AI Support Reply Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1616,
+        128
+      ],
+      "webhookId": "2c172dd2-4a54-4519-a541-2416ecdcf5f2",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $(\"Apply Assignment & Escalation Rules\").first().json.is_escalated }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "43a00b1d-c0cb-441a-8beb-bb4fab22b73c",
+      "name": "Needs Escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1840,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ticket_escalations (ticket_id, escalation_level, trigger_reason, escalated_to) VALUES ($1, $2, $3, $4) RETURNING escalation_id;",
+        "options": {
+          "queryReplacement": "={{ [$(\"Store Ticket, Assignment & AI Draft\").first().json.ticket_id, $(\"Apply Assignment & Escalation Rules\").first().json.escalation_level, $(\"Apply Assignment & Escalation Rules\").first().json.escalation_reason, $(\"Apply Assignment & Escalation Rules\").first().json.escalation_level === \"Manager\" ? \"Support Manager\" : $(\"Apply Assignment & Escalation Rules\").first().json.assigned_department + \" Lead\"] }}"
+        }
+      },
+      "id": "111672e2-b7a4-4841-bc5d-cb43d0233a69",
+      "name": "Record Ticket Escalation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2064,
+        128
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "alerts@localhost.local",
+        "toEmail": "support-manager@localhost.local",
+        "subject": "=[ESCALATION {{ $(\"Apply Assignment & Escalation Rules\").first().json.escalation_level }}] {{ $(\"Store Ticket, Assignment & AI Draft\").first().json.ticket_code }}",
+        "emailFormat": "text",
+        "text": "=Urgent Ticket Escalation\n\nTicket: {{ $(\"Store Ticket, Assignment & AI Draft\").first().json.ticket_code }}\nPriority: {{ $(\"Apply Assignment & Escalation Rules\").first().json.priority }}\nSentiment: {{ $(\"Apply Assignment & Escalation Rules\").first().json.sentiment }}\nRisk Score: {{ $(\"Apply Assignment & Escalation Rules\").first().json.satisfaction_risk_score }}/100\nReason: {{ $(\"Apply Assignment & Escalation Rules\").first().json.escalation_reason }}",
+        "options": {}
+      },
+      "id": "a3528353-8cc1-4b6e-9d73-95d3813576e0",
+      "name": "Email Escalation Alert to Manager",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2288,
+        128
+      ],
+      "webhookId": "4dd6d88b-50c8-41b3-943f-88ab949c099d",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO support_error_logs (workflow_name, node_name, error_message, payload) VALUES ($1, $2, $3, $4::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow?.name || \"AI Support Master\", $json.execution?.lastNodeExecuted || \"Unknown\", $json.execution?.error?.message || \"Unhandled error\", JSON.stringify($json)] }}"
+        }
+      },
+      "id": "51adca63-d39e-4544-91e6-db37fb1b979c",
+      "name": "Persist Support Error Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        752,
+        96
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-api",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "56264c77-b26b-42a3-a0ec-00a7de1c92c5",
+      "name": "Support Agent API (POST /support-api)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        416
+      ],
+      "webhookId": "856dc17c-3906-46bb-a0ed-226c69d67d76"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "get_tickets"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "update_ticket"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "send_agent_reply"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Invalid Action"
+        }
+      },
+      "id": "eb98d292-9aff-4722-9b39-179b07485687",
+      "name": "Route Support Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        272,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object('tickets', (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT tk.ticket_id, tk.ticket_code, c.full_name AS customer_name, c.email AS customer_email, tk.product, tk.ai_category, tk.category_confidence, tk.priority, tk.sentiment, tk.satisfaction_risk_score, tk.risk_level, tk.description, tk.current_status, tk.assigned_department, tk.is_escalated, tk.escalation_level, tk.created_at, (SELECT r.message_text FROM ticket_responses r WHERE r.ticket_id = tk.ticket_id ORDER BY r.created_at DESC LIMIT 1) AS latest_response, (SELECT COALESCE(json_agg(sh ORDER BY sh.changed_at DESC), '[]'::json) FROM ticket_status sh WHERE sh.ticket_id = tk.ticket_id) AS history FROM tickets tk JOIN customers c ON c.customer_id = tk.customer_id ORDER BY tk.created_at DESC LIMIT 100) t), 'escalations', (SELECT COALESCE(json_agg(e), '[]'::json) FROM (SELECT te.*, tk.ticket_code, tk.priority FROM ticket_escalations te JOIN tickets tk ON tk.ticket_id = te.ticket_id ORDER BY te.escalated_at DESC LIMIT 50) e)) AS payload;",
+        "options": {}
+      },
+      "id": "0c736dd8-a6af-4c29-bafe-1a4031543d5b",
+      "name": "Fetch Tickets, Responses & Escalations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        544
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {}
+      },
+      "id": "5695c0e7-017c-4ede-a837-445f6d196f3b",
+      "name": "Return Support Dashboard JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (UPDATE tickets SET current_status = $2, assigned_department = COALESCE($3, assigned_department), resolved_at = CASE WHEN $2 IN ('Resolved','Closed') THEN NOW() ELSE resolved_at END, updated_at = NOW() WHERE ticket_id = $1 RETURNING ticket_id, ticket_code, current_status, assigned_department), log_st AS (INSERT INTO ticket_status (ticket_id, status, changed_by, notes) SELECT ticket_id, $2, 'Support Agent', COALESCE($4, 'Status updated') FROM upd) SELECT * FROM upd;",
+        "options": {
+          "queryReplacement": "={{ [Number($json.body?.ticket_id), $json.body?.new_status, $json.body?.assigned_department || null, $json.body?.notes || \"Status updated via Agent Panel\"] }}"
+        }
+      },
+      "id": "a17dbe0a-402c-4882-b4c2-f4a74dcb1d79",
+      "name": "Update Ticket Status & Lifecycle",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        736
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, ticket: $json }) }}",
+        "options": {}
+      },
+      "id": "cba70cda-c5b2-4325-9219-20015211cfc1",
+      "name": "Return Status Update JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (INSERT INTO ticket_responses (ticket_id, responder_type, responder_name, message_text, is_sent) VALUES ($1, 'AGENT', $2, $3, TRUE) RETURNING response_id, ticket_id, message_text) SELECT i.*, t.ticket_code, c.email AS customer_email, c.full_name AS customer_name FROM ins i JOIN tickets t ON t.ticket_id = i.ticket_id JOIN customers c ON c.customer_id = t.customer_id;",
+        "options": {
+          "queryReplacement": "={{ [Number($json.body?.ticket_id), $json.body?.agent_name || \"Support Agent\", $json.body?.message] }}"
+        }
+      },
+      "id": "9f94b2c7-0da0-4ca5-9fb8-f12bee12ec6c",
+      "name": "Save Agent Reply in Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        928
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "support@localhost.local",
+        "toEmail": "={{ $json.customer_email }}",
+        "subject": "=Re: [{{ $json.ticket_code }}] Update on your support ticket",
+        "emailFormat": "text",
+        "text": "=Hi {{ $json.customer_name }},\n\n{{ $json.message_text }}\n\nBest regards,\nSupport Team",
+        "options": {}
+      },
+      "id": "2571e9c9-a10a-4c73-9844-f17b7d6680a0",
+      "name": "Email Agent Reply to Customer",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        720,
+        928
+      ],
+      "webhookId": "1c9956e9-3f0d-4f2f-8459-fe57b1be89c2",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true, \"message\": \"Reply saved and emailed\"}",
+        "options": {}
+      },
+      "id": "69df86de-1966-42cd-b9f6-5bd45029c112",
+      "name": "Return Reply Sent JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        944,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": false, \"error\": \"Supported actions: get_tickets, update_ticket, send_agent_reply\"}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "6a0817ec-3659-4254-90b4-e5f5cd6c77df",
+      "name": "Return 400 Unknown Action",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        496,
+        1120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "id": "6264eabe-ad04-448a-886b-5b7357bbb16e",
+      "name": "Hourly SLA Escalation & Analytics Refresh",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH overdue AS (UPDATE tickets t SET is_escalated = TRUE, escalation_level = CASE WHEN t.priority IN ('Critical','High') THEN 'Manager' ELSE 'Level 2' END, updated_at = NOW() FROM ticket_priority p WHERE p.priority_name = t.priority AND t.current_status IN ('Open','Assigned','In Progress') AND t.is_escalated = FALSE AND t.created_at < NOW() - (p.sla_response_hours || ' hours')::interval RETURNING t.ticket_id, t.escalation_level), ins_esc AS (INSERT INTO ticket_escalations (ticket_id, escalation_level, trigger_reason, escalated_to) SELECT ticket_id, escalation_level, 'SLA response window breached', 'Support Manager' FROM overdue) INSERT INTO ticket_analytics (snapshot_date, total_tickets, open_tickets, resolved_tickets, critical_tickets, escalated_tickets, avg_resolution_hours, avg_risk_score) SELECT CURRENT_DATE, COUNT(*), COUNT(*) FILTER (WHERE current_status NOT IN ('Resolved','Closed')), COUNT(*) FILTER (WHERE current_status IN ('Resolved','Closed')), COUNT(*) FILTER (WHERE priority = 'Critical'), COUNT(*) FILTER (WHERE is_escalated = TRUE), COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (resolved_at - created_at))/3600.0) FILTER (WHERE resolved_at IS NOT NULL), 2), 0), COALESCE(ROUND(AVG(satisfaction_risk_score), 2), 0) FROM tickets ON CONFLICT (snapshot_date) DO UPDATE SET total_tickets = EXCLUDED.total_tickets, open_tickets = EXCLUDED.open_tickets, resolved_tickets = EXCLUDED.resolved_tickets, critical_tickets = EXCLUDED.critical_tickets, escalated_tickets = EXCLUDED.escalated_tickets, avg_resolution_hours = EXCLUDED.avg_resolution_hours, avg_risk_score = EXCLUDED.avg_risk_score;",
+        "options": {}
+      },
+      "id": "43411efb-46a6-419f-b492-00f8196eef42",
+      "name": "Auto-Escalate Overdue SLA & Snapshot KPIs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        272,
+        768
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "2e3d9605-ec3f-4609-b742-a578ecb97e59",
+      "name": "Support Workflow Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        384,
+        192
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Customer Ticket Portal Form": {
+      "main": [
+        [
+          {
+            "node": "Validate Input & Generate Ticket ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input & Generate Ticket ID": {
+      "main": [
+        [
+          {
+            "node": "Upsert Customer & Fetch History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Customer & Fetch History": {
+      "main": [
+        [
+          {
+            "node": "Build Groq Triage & Response Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Groq Triage & Response Prompt": {
+      "main": [
+        [
+          {
+            "node": "Groq AI Classify, Sentiment & Draft Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq AI Classify, Sentiment & Draft Reply": {
+      "main": [
+        [
+          {
+            "node": "Apply Assignment & Escalation Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Persist Support Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Assignment & Escalation Rules": {
+      "main": [
+        [
+          {
+            "node": "Store Ticket, Assignment & AI Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Ticket, Assignment & AI Draft": {
+      "main": [
+        [
+          {
+            "node": "Send AI Support Reply Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send AI Support Reply Email": {
+      "main": [
+        [
+          {
+            "node": "Needs Escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Escalation?": {
+      "main": [
+        [
+          {
+            "node": "Record Ticket Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Ticket Escalation": {
+      "main": [
+        [
+          {
+            "node": "Email Escalation Alert to Manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Support Agent API (POST /support-api)": {
+      "main": [
+        [
+          {
+            "node": "Route Support Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Support Action": {
+      "main": [
+        [
+          {
+            "node": "Fetch Tickets, Responses & Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Ticket Status & Lifecycle",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Agent Reply in Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return 400 Unknown Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Tickets, Responses & Escalations": {
+      "main": [
+        [
+          {
+            "node": "Return Support Dashboard JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Ticket Status & Lifecycle": {
+      "main": [
+        [
+          {
+            "node": "Return Status Update JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Agent Reply in Postgres": {
+      "main": [
+        [
+          {
+            "node": "Email Agent Reply to Customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Agent Reply to Customer": {
+      "main": [
+        [
+          {
+            "node": "Return Reply Sent JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hourly SLA Escalation & Analytics Refresh": {
+      "main": [
+        [
+          {
+            "node": "Auto-Escalate Overdue SLA & Snapshot KPIs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Support Workflow Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Persist Support Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Kolkata",
+    "executionTimeout": 300,
+    "availableInMCP": true
+  },
+  "versionId": "9c78eb4a-fbf1-476f-8fb5-6ae02ba53adc",
+  "meta": {
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "instanceId": "75b04ff0b0c0627bce3d956ec396058d2a24c67cb90ae0af48557143d88fae08"
+  },
+  "nodeGroups": [
+    {
+      "id": "d587dce3-7ad1-417f-bdab-ac692b1049ef",
+      "name": "Module 8: Agent Dashboard & Lifecycle API",
+      "nodeIds": [
+        "eb98d292-9aff-4722-9b39-179b07485687",
+        "0c736dd8-a6af-4c29-bafe-1a4031543d5b",
+        "5695c0e7-017c-4ede-a837-445f6d196f3b",
+        "a17dbe0a-402c-4882-b4c2-f4a74dcb1d79",
+        "cba70cda-c5b2-4325-9219-20015211cfc1",
+        "9f94b2c7-0da0-4ca5-9fb8-f12bee12ec6c",
+        "2571e9c9-a10a-4c73-9844-f17b7d6680a0",
+        "69df86de-1966-42cd-b9f6-5bd45029c112",
+        "6a0817ec-3659-4254-90b4-e5f5cd6c77df"
+      ],
+      "description": "Serves Support Agent UI, updates ticket lifecycle stages, and sends manual agent responses"
+    },
+    {
+      "id": "17c738e2-4e6f-4ccf-ba75-cb4b3614e965",
+      "name": "Module 9-10: Hourly SLA & Metabase Analytics",
+      "nodeIds": [
+        "43411efb-46a6-419f-b492-00f8196eef42"
+      ],
+      "description": "Auto-escalates SLA breaches and snapshots daily support KPIs for Metabase"
+    }
+  ],
+  "id": "38355r36UB2frYo1",
+  "tags": []
+}
