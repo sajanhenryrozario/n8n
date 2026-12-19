@@ -1,0 +1,1402 @@
+{
+  "name": "OWASP Top 10:2025 Security Assessment Platform",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## OWASP Top 10:2025 Full-Scope Security Platform (A01-A10)\n- **Form Intake (`/form/owasp-security-assess`)**: Passive HTTP/TLS/Header/Cookie checks + Static Code/Docker/IaC/Dependency/CI-CD analysis + Groq AI Threat Modeling & Email Alerts.\n- **Unified API (`/webhook/owasp-api`)**: `init_schema`, `get_scans`, `update_remediation`, `ingest_scanner_findings` (Semgrep/CodeQL/Trivy/Gitleaks/OSV/Syft/Checkov/testssl/Cosign/ZAP), `ingest_security_event` (A09/Wazuh).\n- **Daily Metabase KPI Rollup (09:00)** & **Error Handler + SMTP Alerts**.",
+        "color": 6
+      },
+      "id": "e7972a1d-09ba-4d72-9e96-a15eac451aec",
+      "name": "Sticky Note 4088938d",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        832,
+        1136
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "OWASP Top 10:2025 Full-Scope Security Assessment",
+        "formDescription": "Enter an authorized Web/API URL, repository URL, and/or paste Dockerfile, IaC, dependency manifest, CI/CD YAML, or code snippets. Runs strictly passive HTTP/TLS checks, static OWASP Top 10:2025 (A01-A10) inspection, and Groq AI threat modeling.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Application Name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Assessment Scope",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Full Platform (Web + API + Code + Docker/IaC)"
+                  },
+                  {
+                    "option": "Web App & API Only"
+                  },
+                  {
+                    "option": "Source Code, Dependencies & Docker/IaC Only"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Target URL"
+            },
+            {
+              "fieldLabel": "Repository URL"
+            },
+            {
+              "fieldLabel": "Owner Email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Environment",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Development"
+                  },
+                  {
+                    "option": "Staging"
+                  },
+                  {
+                    "option": "Production"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Artifact / Code / Config Snippet",
+              "fieldType": "textarea"
+            },
+            {
+              "fieldLabel": "Architecture / Threat Model Notes",
+              "fieldType": "textarea"
+            },
+            {
+              "fieldLabel": "Authorization Confirmed",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Yes - I own or have written authorization"
+                  }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cea5f741-7c3a-4b8a-98c7-e2de7c66442d",
+      "name": "OWASP Security Assessment Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        224
+      ],
+      "webhookId": "40204c39-1257-4b70-8479-5e3ec228c154"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst appName = String(raw[\"Application Name\"] || raw.app_name || \"Unnamed App\").trim();\nconst scope = String(raw[\"Assessment Scope\"] || raw.assessment_scope || \"Full Platform (Web + API + Code + Docker/IaC)\").trim();\nconst repoUrl = String(raw[\"Repository URL\"] || raw.repo_url || \"\").trim();\nconst ownerEmail = String(raw[\"Owner Email\"] || raw.owner_email || \"secops@localhost.local\").trim();\nconst environment = String(raw.Environment || raw.environment || \"Staging\").trim();\nconst artifactSnippet = String(raw[\"Artifact / Code / Config Snippet\"] || raw.artifact_snippet || \"\").trim();\nconst architectureNotes = String(raw[\"Architecture / Threat Model Notes\"] || raw.architecture_notes || \"\").trim();\nconst authConfirm = String(raw[\"Authorization Confirmed\"] || raw.authorization_confirmed || \"Yes\").trim();\n\nif (!authConfirm.toLowerCase().startsWith(\"yes\")) {\n  return [{ json: { is_valid: false, error: \"Authorization confirmation is required before running any assessment.\" } }];\n}\n\nlet urlStr = String(raw[\"Target URL\"] || raw.target_url || \"\").trim();\nconst codeOnly = scope.toLowerCase().includes(\"source code\") && !urlStr;\n\nif (codeOnly) {\n  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, \"-\").replace(/^-|-$/g, \"\") || \"app\";\n  return [{ json: {\n    is_valid: true,\n    run_http: false,\n    app_name: appName,\n    assessment_scope: scope,\n    target_url: repoUrl || (\"repo://\" + slug),\n    hostname: slug + \".local-repo\",\n    repo_url: repoUrl,\n    uses_https: true,\n    owner_email: ownerEmail,\n    environment,\n    artifact_snippet: artifactSnippet,\n    architecture_notes: architectureNotes\n  } }];\n}\n\nif (!urlStr) {\n  return [{ json: { is_valid: false, error: \"Target URL is required for Web/API or Full Platform assessments.\" } }];\n}\nif (!/^https?:\\/\\//i.test(urlStr)) urlStr = \"https://\" + urlStr;\n\nconst match = urlStr.match(/^(https?):\\/\\/([^\\/:?#]+)(?::\\d+)?(?:[\\/?#].*)?$/i);\nif (!match) {\n  return [{ json: { is_valid: false, error: \"Invalid URL format: \" + urlStr } }];\n}\nconst protocol = match[1].toLowerCase();\nconst host = match[2].toLowerCase();\nconst blocked = [\"169.254.169.254\", \"metadata.google.internal\", \"0.0.0.0\"];\nconst isPrivate = /^10\\./.test(host) || /^192\\.168\\./.test(host) || /^172\\.(1[6-9]|2[0-9]|3[0-1])\\./.test(host);\nif (blocked.includes(host) || isPrivate) {\n  return [{ json: { is_valid: false, error: \"Blocked internal or cloud metadata address (SSRF protection)\" } }];\n}\n\nreturn [{ json: {\n  is_valid: true,\n  run_http: true,\n  app_name: appName,\n  assessment_scope: scope,\n  target_url: urlStr,\n  hostname: host,\n  repo_url: repoUrl,\n  uses_https: protocol === \"https\",\n  owner_email: ownerEmail,\n  environment,\n  artifact_snippet: artifactSnippet,\n  architecture_notes: architectureNotes\n} }];"
+      },
+      "id": "d080bcad-8357-465f-af15-0b1643984cd4",
+      "name": "Validate URL & SSRF Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.is_valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "724fdebc-3cf2-4565-ab7b-b6df6527e81c",
+      "name": "Is URL Valid & Safe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO security_targets (target_url, hostname, owner_email, environment) VALUES ($1, $2, $3, $4) ON CONFLICT (target_url) DO UPDATE SET owner_email = EXCLUDED.owner_email, environment = EXCLUDED.environment RETURNING target_id, target_url, hostname;",
+        "options": {
+          "queryReplacement": "={{ [$json.target_url, $json.hostname, $json.owner_email, $json.environment] }}"
+        }
+      },
+      "id": "0dacee08-f683-4afa-ae93-7bfaff13c7d9",
+      "name": "Upsert Security Target",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "6c222b8c-945b-4a17-98dd-e7ca205597a5",
+      "name": "Merge Target Meta & HTTP Response",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        896,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO security_error_logs (workflow_name, node_name, error_message, payload) VALUES ($1, $2, $3, $4::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$workflow.name, \"SSRF Guard\", $json.error || \"Invalid URL\", JSON.stringify($json)] }}"
+        }
+      },
+      "id": "2ee9c0bd-717e-4e17-806c-1ddb88f432ae",
+      "name": "Log Rejected Target",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        416
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $(\"Validate URL & SSRF Guard\").first().json.target_url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "624d7d4a-dd2a-4076-ad46-88cd82c5e729",
+      "name": "Passive HTTP GET (Headers & Cookies)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        224
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO security_error_logs (workflow_name, node_name, error_message, payload) VALUES ($1, $2, $3, $4::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow?.name || \"OWASP Assessment\", $json.execution?.lastNodeExecuted || \"Unknown\", $json.execution?.error?.message || \"Unhandled error\", JSON.stringify($json)] }}"
+        }
+      },
+      "id": "41c49bde-4787-4a82-b6d2-a59a1f15b52c",
+      "name": "Persist Security Error Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1584,
+        304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst meta = $(\"Validate URL & SSRF Guard\").first().json;\nconst runHttp = meta.run_http !== false && !item.skipped_http;\nconst headersRaw = runHttp ? (item.headers || {}) : {};\nconst headers = {};\nfor (const k of Object.keys(headersRaw)) { headers[k.toLowerCase()] = headersRaw[k]; }\nconst bodyStr = runHttp ? String(typeof item.data === \"string\" ? item.data : JSON.stringify(item.data || \"\")).slice(0, 25000) : \"\";\nconst snippet = String(meta.artifact_snippet || \"\");\nconst archNotes = String(meta.architecture_notes || \"\");\nconst usesHttps = runHttp ? String(meta.target_url || \"\").startsWith(\"https://\") : true;\n\nlet score = usesHttps ? 100 : 75;\nconst headerFindings = [];\nconst cookieFindings = [];\nconst owaspFindings = [];\nconst stack = [];\nconst seen = new Set();\n\nfunction addFinding(cat, title, sev, evidence, remediation, tool) {\n  const key = cat + \"|\" + title;\n  if (seen.has(key)) return;\n  seen.add(key);\n  const w = sev === \"Critical\" ? 20 : sev === \"High\" ? 14 : sev === \"Medium\" ? 8 : 4;\n  score -= w;\n  owaspFindings.push({\n    owasp_category: cat,\n    title,\n    severity: sev,\n    evidence: String(evidence || \"\").slice(0, 400),\n    remediation,\n    source_tool: tool || \"passive-analyzer\"\n  });\n}\n\nif (runHttp) {\n  const checks = [\n    { name: \"strict-transport-security\", sev: \"High\", owasp: \"A04:2025 Cryptographic Failures\", rec: \"Add Strict-Transport-Security: max-age=31536000; includeSubDomains; preload\" },\n    { name: \"content-security-policy\", sev: \"High\", owasp: \"A05:2025 Injection\", rec: \"Define a strict Content-Security-Policy restricting script-src and object-src\" },\n    { name: \"x-frame-options\", sev: \"Medium\", owasp: \"A01:2025 Broken Access Control\", rec: \"Add X-Frame-Options: DENY or CSP frame-ancestors 'none'\" },\n    { name: \"x-content-type-options\", sev: \"Medium\", owasp: \"A02:2025 Security Misconfiguration\", rec: \"Add X-Content-Type-Options: nosniff\" },\n    { name: \"referrer-policy\", sev: \"Low\", owasp: \"A02:2025 Security Misconfiguration\", rec: \"Add Referrer-Policy: strict-origin-when-cross-origin\" },\n    { name: \"permissions-policy\", sev: \"Low\", owasp: \"A06:2025 Insecure Design\", rec: \"Add Permissions-Policy to disable unused browser APIs (camera, microphone, geolocation)\" }\n  ];\n\n  if (!usesHttps) {\n    addFinding(\"A04:2025 Cryptographic Failures\", \"Target not served over HTTPS\", \"Critical\", meta.target_url, \"Enforce HTTPS with TLS 1.2/1.3 and permanent 301 redirect from HTTP.\", \"http-passive\");\n  }\n  for (const c of checks) {\n    const val = headers[c.name];\n    const present = Boolean(val);\n    if (!present) {\n      addFinding(c.owasp, \"Missing \" + c.name + \" header\", c.sev, \"Header absent in HTTP response\", c.rec, \"http-passive\");\n    }\n    headerFindings.push({ header_name: c.name, is_present: present, header_value: present ? String(val) : null, severity: present ? \"Info\" : c.sev, owasp_category: c.owasp, recommendation: present ? \"Properly configured\" : c.rec });\n  }\n  if (headers[\"content-security-policy\"] && /unsafe-inline|unsafe-eval/i.test(String(headers[\"content-security-policy\"]))) {\n    addFinding(\"A05:2025 Injection\", \"Weak CSP allows unsafe-inline or unsafe-eval\", \"Medium\", String(headers[\"content-security-policy\"]).slice(0, 200), \"Remove unsafe-inline and unsafe-eval; use nonces or hashes.\", \"http-passive\");\n  }\n  if (String(headers[\"access-control-allow-origin\"] || \"\").trim() === \"*\" && String(headers[\"access-control-allow-credentials\"] || \"\").toLowerCase() === \"true\") {\n    addFinding(\"A01:2025 Broken Access Control\", \"Insecure CORS wildcard with credentials enabled\", \"High\", \"ACAO: * with ACAC: true\", \"Restrict Access-Control-Allow-Origin to explicit trusted origins.\", \"http-passive\");\n  }\n  if (headers[\"server\"]) stack.push(\"Server: \" + headers[\"server\"]);\n  if (headers[\"x-powered-by\"]) {\n    stack.push(\"X-Powered-By: \" + headers[\"x-powered-by\"]);\n    addFinding(\"A02:2025 Security Misconfiguration\", \"Server technology disclosed via X-Powered-By\", \"Low\", String(headers[\"x-powered-by\"]), \"Remove X-Powered-By header to reduce passive fingerprinting.\", \"http-passive\");\n  }\n  const rawCookies = headers[\"set-cookie\"];\n  const cookieArr = Array.isArray(rawCookies) ? rawCookies : (rawCookies ? [rawCookies] : []);\n  for (const ck of cookieArr) {\n    const str = String(ck);\n    const cname = str.split(\"=\")[0].trim();\n    const hasSecure = /;\\s*secure/i.test(str);\n    const hasHttpOnly = /;\\s*httponly/i.test(str);\n    const ssMatch = str.match(/;\\s*samesite=([^;]+)/i);\n    const sameSite = ssMatch ? ssMatch[1].trim() : \"Missing\";\n    const weak = !hasSecure || !hasHttpOnly || sameSite === \"Missing\";\n    if (weak) {\n      addFinding(\"A07:2025 Authentication Failures\", \"Insecure cookie attributes on \" + cname, \"Medium\", \"Secure=\" + hasSecure + \", HttpOnly=\" + hasHttpOnly + \", SameSite=\" + sameSite, \"Set Secure, HttpOnly, and SameSite=Lax or Strict on session cookies.\", \"http-passive\");\n    }\n    cookieFindings.push({ cookie_name: cname, has_secure: hasSecure, has_httponly: hasHttpOnly, samesite_policy: sameSite, severity: weak ? \"Medium\" : \"Info\", owasp_category: \"A07:2025 Authentication Failures\", recommendation: weak ? \"Enforce Secure, HttpOnly, and SameSite flags\" : \"Cookie flags hardened\" });\n  }\n  if (/Traceback \\(most recent call last\\)|SQLSTATE\\[|NullPointerException|Fatal error:|at Object\\.<anonymous>/i.test(bodyStr)) {\n    addFinding(\"A10:2025 Mishandling of Exceptional Conditions\", \"Verbose stack trace or internal error exposed in HTTP response\", \"High\", \"Stack trace pattern detected in response body\", \"Return generic error responses to clients and log details server-side.\", \"http-passive\");\n  }\n}\n\nif (snippet) {\n  const staticRules = [\n    { re: /(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/, cat: \"A03:2025 Software Supply Chain Failures\", title: \"Exposed secret, API key, or private key in artifact\", sev: \"Critical\", rec: \"Revoke the secret immediately and load credentials from a secret manager or n8n credentials.\" },\n    { re: /USER\\s+root|privileged\\s*:\\s*true|runAsNonRoot\\s*:\\s*false|allowPrivilegeEscalation\\s*:\\s*true/i, cat: \"A02:2025 Security Misconfiguration\", title: \"Container/Kubernetes runs as root or privileged\", sev: \"High\", rec: \"Configure a non-root USER in Dockerfile and set runAsNonRoot: true, allowPrivilegeEscalation: false.\" },\n    { re: /FROM\\s+[^\\s:]+:latest\\b/i, cat: \"A02:2025 Security Misconfiguration\", title: \"Unpinned Docker base image using :latest tag\", sev: \"Medium\", rec: \"Pin container base images to an immutable version tag and SHA256 digest.\" },\n    { re: /uses:\\s*[^\\s@]+@(?:main|master)\\b/i, cat: \"A03:2025 Software Supply Chain Failures\", title: \"Unpinned CI/CD GitHub Action referencing mutable branch\", sev: \"High\", rec: \"Pin third-party GitHub Actions to a full 40-character commit SHA.\" },\n    { re: /curl\\s+[^|\\n]+\\|\\s*(?:ba)?sh|wget\\s+[^|\\n]+\\|\\s*(?:ba)?sh/i, cat: \"A08:2025 Software or Data Integrity Failures\", title: \"Unverified remote script piped directly to shell\", sev: \"High\", rec: \"Download artifacts explicitly, verify checksums or Cosign signatures, then execute.\" },\n    { re: /pickle\\.loads\\(|yaml\\.load\\([^)]*\\)|unserialize\\(|ObjectInputStream/i, cat: \"A08:2025 Software or Data Integrity Failures\", title: \"Unsafe deserialization pattern detected\", sev: \"High\", rec: \"Use safe serializers (JSON, yaml.safe_load) and validate schemas before parsing.\" },\n    { re: /\\b(?:md5|sha1)\\s*\\(|createHash\\(['\"](?:md5|sha1)['\"]\\)|rejectUnauthorized\\s*:\\s*false|verify\\s*=\\s*False/i, cat: \"A04:2025 Cryptographic Failures\", title: \"Weak cryptographic hash or disabled TLS verification\", sev: \"High\", rec: \"Use SHA-256/Argon2/bcrypt and keep TLS certificate verification enabled.\" },\n    { re: /\\beval\\(|new Function\\(|innerHTML\\s*=|dangerouslySetInnerHTML|child_process\\.exec\\(|os\\.system\\(/i, cat: \"A05:2025 Injection\", title: \"Dangerous dynamic code, DOM, or command execution sink\", sev: \"High\", rec: \"Replace eval/exec/innerHTML with parameterized APIs, execFile, and context-aware output encoding.\" },\n    { re: /(?:SELECT|INSERT|UPDATE|DELETE)\\s+[^;\\n]*(?:\\$\\{|\\+\\s*[a-zA-Z_])/i, cat: \"A05:2025 Injection\", title: \"Potential SQL injection via string concatenation/interpolation\", sev: \"Critical\", rec: \"Use parameterized queries or prepared statements ($1, $2) exclusively.\" },\n    { re: /password\\s*[:=]\\s*[\"'][^\"']{4,}[\"']|alg['\"]?\\s*[:=]\\s*['\"]none['\"]/i, cat: \"A07:2025 Authentication Failures\", title: \"Hardcoded password or insecure JWT algorithm\", sev: \"Critical\", rec: \"Remove hardcoded secrets and enforce strong JWT signing algorithms (RS256/ES256).\" },\n    { re: /console\\.log\\([^)]*(?:password|token|secret|authorization)/i, cat: \"A09:2025 Security Logging & Alerting Failures\", title: \"Sensitive credentials or tokens written to logs\", sev: \"Medium\", rec: \"Mask or strip secrets, tokens, and PII before emitting application logs.\" },\n    { re: /catch\\s*\\([^)]*\\)\\s*\\{\\s*\\}|except\\s*:\\s*pass|res\\.(?:send|json)\\([^)]*err\\.stack/i, cat: \"A10:2025 Mishandling of Exceptional Conditions\", title: \"Silent exception swallowing or stack trace exposure\", sev: \"Medium\", rec: \"Handle exceptions explicitly with fail-closed behavior and log internally without exposing stack traces.\" },\n    { re: /\\.\\.\\/|allowAll|role\\s*[:=]\\s*['\"]\\*['\"]/i, cat: \"A01:2025 Broken Access Control\", title: \"Potential path traversal or wildcard access-control rule\", sev: \"Medium\", rec: \"Normalize and canonicalize file paths against an allowlist and enforce least-privilege RBAC.\" }\n  ];\n  for (const r of staticRules) {\n    const m = snippet.match(r.re);\n    if (m) addFinding(r.cat, r.title, r.sev, \"Matched snippet: \" + m[0].slice(0, 120), r.rec, \"static-snippet-analyzer\");\n  }\n}\n\nconst finalScore = Math.max(0, Math.min(100, Math.round(score)));\nconst grade = finalScore >= 90 ? \"A\" : finalScore >= 80 ? \"B\" : finalScore >= 65 ? \"C\" : finalScore >= 50 ? \"D\" : \"F\";\nconst counts = { Critical: 0, High: 0, Medium: 0, Low: 0 };\nfor (const f of owaspFindings) { if (counts[f.severity] !== undefined) counts[f.severity] += 1; }\n\nconst systemPrompt = \"You are a Senior Defensive AppSec Architect specializing in OWASP Top 10:2025 (A01-A10). Never modify original scanner severities and never output exploit payloads. Return ONLY valid JSON with keys: executive_summary (2-3 sentences), threat_model_notes (array of A06 Insecure Design observations based on scope/architecture), false_positive_notes (array of strings noting what requires human verification), prioritized_remediations (array of objects with title, priority, owasp_category, developer_guidance).\";\nconst userPrompt = \"App: \" + meta.app_name + \" (\" + meta.environment + \")\\nScope: \" + meta.assessment_scope + \"\\nTarget: \" + meta.target_url + \"\\nRepo: \" + (meta.repo_url || \"N/A\") + \"\\nScore: \" + finalScore + \"/100 (Grade \" + grade + \")\\nHTTPS: \" + usesHttps + \"\\nStack: \" + JSON.stringify(stack) + \"\\nArchitecture Notes: \" + (archNotes || \"None provided\") + \"\\nFindings: \" + JSON.stringify(owaspFindings);\n\nreturn [{ json: {\n  target_id: item.target_id,\n  app_name: meta.app_name,\n  assessment_scope: meta.assessment_scope,\n  owner_email: meta.owner_email,\n  environment: meta.environment,\n  target_url: meta.target_url,\n  http_status: runHttp ? (item.statusCode || 200) : 0,\n  uses_https: usesHttps,\n  hsts_enabled: Boolean(headers[\"strict-transport-security\"]),\n  tls_grade_estimate: !runHttp ? \"N/A\" : (usesHttps ? (headers[\"strict-transport-security\"] ? \"A\" : \"B\") : \"F\"),\n  detected_stack: stack,\n  raw_headers: headers,\n  security_score: finalScore,\n  posture_grade: grade,\n  counts,\n  header_findings: headerFindings,\n  cookie_findings: cookieFindings,\n  owasp_findings: owaspFindings,\n  groq_body: { model: \"openai/gpt-oss-20b\", temperature: 0.1, response_format: { type: \"json_object\" }, messages: [{ role: \"system\", content: systemPrompt }, { role: \"user\", content: userPrompt }] }\n} }];"
+      },
+      "id": "a8fbfe07-bc5e-4018-a442-c23f056e3a60",
+      "name": "Analyze Headers, Cookies, TLS & OWASP Map",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "6bf8f548-581a-447d-b299-11ae1e3e30e1",
+      "name": "Groq AI Executive Summary & Remediation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1344,
+        48
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "groqApi": {
+          "id": "iW1ZkfITj78LwNk1",
+          "name": "Groq account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResp = $input.first().json;\nconst scan = $(\"Analyze Headers, Cookies, TLS & OWASP Map\").first().json;\nlet raw = aiResp.choices?.[0]?.message?.content || \"{}\";\nraw = raw.replace(/^```json\\s*/i, \"\").replace(/```$/i, \"\").trim();\nlet parsed = {};\ntry { parsed = JSON.parse(raw); } catch { parsed = {}; }\n\nconst executiveSummary = parsed.executive_summary || (\"OWASP Top 10:2025 assessment for \" + scan.app_name + \" completed with score \" + scan.security_score + \"/100 (Grade \" + scan.posture_grade + \").\");\nconst threatModelNotes = Array.isArray(parsed.threat_model_notes) ? parsed.threat_model_notes : [];\nconst falsePositiveNotes = Array.isArray(parsed.false_positive_notes) ? parsed.false_positive_notes : [];\nconst remediations = Array.isArray(parsed.prioritized_remediations) ? parsed.prioritized_remediations : [];\n\nconst findingsRows = (scan.owasp_findings || []).map(f => \"<li><b>[\" + f.severity + \"] \" + f.owasp_category + \"</b>: \" + f.title + \" — \" + f.remediation + \"</li>\").join(\"\");\nconst emailHtml = \"<h2>OWASP Top 10:2025 Security Alert — \" + scan.app_name + \"</h2>\" +\n  \"<p><b>Target:</b> \" + scan.target_url + \" | <b>Env:</b> \" + scan.environment + \" | <b>Score:</b> \" + scan.security_score + \"/100 (Grade \" + scan.posture_grade + \")</p>\" +\n  \"<p><b>Severity Counts:</b> Critical: \" + scan.counts.Critical + \", High: \" + scan.counts.High + \", Medium: \" + scan.counts.Medium + \", Low: \" + scan.counts.Low + \"</p>\" +\n  \"<p><b>Executive Summary:</b> \" + executiveSummary + \"</p>\" +\n  \"<h3>Detected Findings</h3><ul>\" + (findingsRows || \"<li>No findings detected.</li>\") + \"</ul>\";\n\nreturn [{ json: {\n  ...scan,\n  executive_summary: executiveSummary,\n  threat_model_notes: threatModelNotes,\n  false_positive_notes: falsePositiveNotes,\n  prioritized_remediations: remediations,\n  full_ai_report: parsed,\n  email_html: emailHtml\n} }];"
+      },
+      "id": "dcca8c80-41ac-4157-8d04-8841fa406b17",
+      "name": "Merge AI Report & Prepare DB Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins_scan AS (\n  INSERT INTO security_scans (target_id, scanned_url, http_status, uses_https, hsts_enabled, tls_grade_estimate, detected_stack, raw_headers, security_score, posture_grade, executive_summary, critical_count, high_count, medium_count, low_count)\n  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13, $14, $15)\n  RETURNING scan_id, critical_count, high_count, security_score, posture_grade\n),\nins_hdr AS (\n  INSERT INTO header_findings (scan_id, header_name, is_present, header_value, severity, owasp_category, recommendation)\n  SELECT s.scan_id, (h->>'header_name'), (h->>'is_present')::boolean, (h->>'header_value'), (h->>'severity'), (h->>'owasp_category'), (h->>'recommendation')\n  FROM ins_scan s, jsonb_array_elements($16::jsonb) h\n),\nins_ck AS (\n  INSERT INTO cookie_findings (scan_id, cookie_name, has_secure, has_httponly, samesite_policy, severity, owasp_category, recommendation)\n  SELECT s.scan_id, (c->>'cookie_name'), (c->>'has_secure')::boolean, (c->>'has_httponly')::boolean, (c->>'samesite_policy'), (c->>'severity'), (c->>'owasp_category'), (c->>'recommendation')\n  FROM ins_scan s, jsonb_array_elements($17::jsonb) c\n),\nins_ow AS (\n  INSERT INTO owasp_findings (scan_id, owasp_category, title, severity, evidence, remediation)\n  SELECT s.scan_id, (f->>'owasp_category'), (f->>'title'), (f->>'severity'), (f->>'evidence'), (f->>'remediation')\n  FROM ins_scan s, jsonb_array_elements($18::jsonb) f\n),\nins_rem AS (\n  INSERT INTO remediation_tasks (scan_id, title, priority, developer_guidance)\n  SELECT s.scan_id, COALESCE(r->>'title', 'Harden Configuration'), CASE WHEN (r->>'priority') IN ('Low','Medium','High','Critical') THEN (r->>'priority') ELSE 'Medium' END, COALESCE(r->>'developer_guidance', 'Apply OWASP Top 10:2025 best practices')\n  FROM ins_scan s, jsonb_array_elements($19::jsonb) r\n),\nins_ai AS (\n  INSERT INTO ai_reports (scan_id, model_name, executive_summary, threat_model_notes, false_positive_notes, full_report_json)\n  SELECT s.scan_id, 'llama-3.3-70b-versatile', $11, $20::jsonb, $21::jsonb, $22::jsonb\n  FROM ins_scan s\n)\nSELECT scan_id, critical_count, high_count, security_score, posture_grade FROM ins_scan;",
+        "options": {
+          "queryReplacement": "={{ [$json.target_id, $json.target_url, $json.http_status, $json.uses_https, $json.hsts_enabled, $json.tls_grade_estimate, JSON.stringify($json.detected_stack), JSON.stringify($json.raw_headers), $json.security_score, $json.posture_grade, $json.executive_summary, $json.counts.Critical, $json.counts.High, $json.counts.Medium, $json.counts.Low, JSON.stringify($json.header_findings), JSON.stringify($json.cookie_findings), JSON.stringify($json.owasp_findings), JSON.stringify($json.prioritized_remediations), JSON.stringify($json.threat_model_notes), JSON.stringify($json.false_positive_notes), JSON.stringify($json.full_ai_report)] }}"
+        }
+      },
+      "id": "69f5b22a-d327-466d-b280-953c03d86493",
+      "name": "Store Scan, Headers, Cookies & OWASP Findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1792,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "owasp-api",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "db9816f2-79af-48c6-9d39-c06f109dcf85",
+      "name": "Security Dashboard API (POST /owasp-api)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        640
+      ],
+      "webhookId": "dda11b9a-91f1-41ef-898c-cdfed723f976"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "get_scans"
+                  }
+                ]
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "update_remediation"
+                  }
+                ]
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "ingest_scanner_findings"
+                  }
+                ]
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "ingest_security_event"
+                  }
+                ]
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body?.action ?? $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "init_schema"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Invalid Action"
+        }
+      },
+      "id": "2e8a1488-d42e-4a93-a88b-da72fb29bbb1",
+      "name": "Route Security API Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        272,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object(\n  'scans', (SELECT COALESCE(json_agg(s), '[]'::json) FROM (SELECT sc.*, t.hostname FROM security_scans sc JOIN security_targets t ON t.target_id = sc.target_id ORDER BY sc.scanned_at DESC LIMIT 50) s),\n  'open_findings', (SELECT COALESCE(json_agg(f), '[]'::json) FROM (SELECT * FROM owasp_findings WHERE status != 'Remediated' ORDER BY created_at DESC LIMIT 100) f),\n  'owasp_breakdown', (SELECT COALESCE(json_agg(b), '[]'::json) FROM (SELECT owasp_category, severity, COUNT(*)::int AS finding_count FROM owasp_findings WHERE status != 'Remediated' GROUP BY owasp_category, severity ORDER BY owasp_category) b)\n) AS data;",
+        "options": {}
+      },
+      "id": "2f20905e-84a8-4bc8-802e-2034ff6c9b05",
+      "name": "Fetch Scans & OWASP Findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        752
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.data) }}",
+        "options": {}
+      },
+      "id": "1d50d2a0-7a7f-4bcb-a337-8634d1123b41",
+      "name": "Return Security JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE owasp_findings SET status = $2 WHERE finding_id = $1 RETURNING finding_id, status;",
+        "options": {
+          "queryReplacement": "={{ [Number($json.body?.finding_id), $json.body?.status || \"Remediated\"] }}"
+        }
+      },
+      "id": "e1498dad-5fcb-46f7-92d9-cc11ee582cee",
+      "name": "Update Finding Remediation Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        944
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, finding: $json }) }}",
+        "options": {}
+      },
+      "id": "73b86556-ff28-4c27-a8f9-ae8d42f08955",
+      "name": "Return Remediation Update",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": false, \"error\": \"Supported actions: get_scans, update_remediation, ingest_scanner_findings, ingest_security_event, init_schema\"}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "481caf78-dd20-477d-b099-fec78c1aeea7",
+      "name": "Return 400 Invalid Security Action",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        496,
+        1136
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO security_analytics (snapshot_date, total_scans, avg_security_score, https_adoption_pct, open_findings, remediated_findings) SELECT CURRENT_DATE, COUNT(*), COALESCE(ROUND(AVG(security_score), 2), 0), COALESCE(ROUND(100.0 * COUNT(*) FILTER (WHERE uses_https) / NULLIF(COUNT(*), 0), 2), 0), (SELECT COUNT(*) FROM owasp_findings WHERE status != 'Remediated'), (SELECT COUNT(*) FROM owasp_findings WHERE status = 'Remediated') FROM security_scans ON CONFLICT (snapshot_date) DO UPDATE SET total_scans = EXCLUDED.total_scans, avg_security_score = EXCLUDED.avg_security_score, https_adoption_pct = EXCLUDED.https_adoption_pct, open_findings = EXCLUDED.open_findings, remediated_findings = EXCLUDED.remediated_findings;",
+        "options": {}
+      },
+      "id": "65eded0d-d2da-4de2-8607-8a189cc4912f",
+      "name": "Compute Daily Security KPIs for Metabase",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        272,
+        976
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "fd1cf497-45db-4592-a604-29b4ef382ccf",
+      "name": "OWASP Workflow Error Handler",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.run_http }}",
+              "operator": {
+                "singleValue": true,
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          }
+        },
+        "options": {}
+      },
+      "id": "has-target-url-if",
+      "name": "Has Target URL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { statusCode: 0, headers: {}, data: \"\", skipped_http: true } }];"
+      },
+      "id": "static-only-placeholder",
+      "name": "Static-Only HTTP Placeholder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "rightValue": 0,
+              "leftValue": "={{ ($json.critical_count || 0) + ($json.high_count || 0) }}",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "has-crit-high-if",
+      "name": "Has Critical or High Findings?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "secops@localhost.local",
+        "toEmail": "={{ $(\"Merge AI Report & Prepare DB Payload\").first().json.owner_email }}",
+        "subject": "={{ \"[OWASP 2025 Alert] \" + $(\"Merge AI Report & Prepare DB Payload\").first().json.app_name + \" — Grade \" + $json.posture_grade + \" (\" + $json.critical_count + \" Critical, \" + $json.high_count + \" High)\" }}",
+        "html": "={{ $(\"Merge AI Report & Prepare DB Payload\").first().json.email_html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "send-sec-alert-email",
+      "name": "Send Security Alert Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2240,
+        0
+      ],
+      "webhookId": "f5d5a3a1-2e25-4066-b70d-076d83b2366d",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "fromEmail": "secops@localhost.local",
+        "toEmail": "secops@localhost.local",
+        "subject": "=[n8n Error] OWASP Top 10:2025 Platform Execution Failure",
+        "html": "={{ \"<h3>OWASP Workflow Execution Error</h3><p><b>Workflow:</b> \" + $workflow.name + \"</p><p><b>Details:</b> \" + ($json.error?.message || $json.message || \"Check security_error_logs table in PostgreSQL\") + \"</p>\" }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "send-wf-error-email",
+      "name": "Send Workflow Failure Alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1808,
+        304
+      ],
+      "webhookId": "9fe08ac8-4e9f-4794-a4a4-095ddc19e1a3",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\nconst tool = String(body.source_tool || body.scanner || \"external-scanner\").trim();\nconst appName = String(body.app_name || body.repository || \"External Asset\").trim();\nconst targetUrl = String(body.target_url || body.repo_url || (\"repo://\" + appName.toLowerCase().replace(/[^a-z0-9]+/g, \"-\"))).trim();\nconst hostname = targetUrl.replace(/^https?:\\/\\//i, \"\").replace(/^repo:\\/\\//i, \"\").split(\"/\")[0] || \"external-asset\";\nconst env = String(body.environment || \"Staging\").trim();\nconst ownerEmail = String(body.owner_email || \"secops@localhost.local\").trim();\nconst rawFindings = Array.isArray(body.findings) ? body.findings : [];\n\nconst catMap = {\n  A01: \"A01:2025 Broken Access Control\",\n  A02: \"A02:2025 Security Misconfiguration\",\n  A03: \"A03:2025 Software Supply Chain Failures\",\n  A04: \"A04:2025 Cryptographic Failures\",\n  A05: \"A05:2025 Injection\",\n  A06: \"A06:2025 Insecure Design\",\n  A07: \"A07:2025 Authentication Failures\",\n  A08: \"A08:2025 Software or Data Integrity Failures\",\n  A09: \"A09:2025 Security Logging & Alerting Failures\",\n  A10: \"A10:2025 Mishandling of Exceptional Conditions\"\n};\n\nconst toolDefaultCat = {\n  semgrep: \"A05:2025 Injection\",\n  codeql: \"A05:2025 Injection\",\n  trivy: \"A03:2025 Software Supply Chain Failures\",\n  gitleaks: \"A03:2025 Software Supply Chain Failures\",\n  \"osv-scanner\": \"A03:2025 Software Supply Chain Failures\",\n  syft: \"A03:2025 Software Supply Chain Failures\",\n  checkov: \"A02:2025 Security Misconfiguration\",\n  \"testssl.sh\": \"A04:2025 Cryptographic Failures\",\n  cosign: \"A08:2025 Software or Data Integrity Failures\",\n  \"owasp zap\": \"A02:2025 Security Misconfiguration\",\n  zap: \"A02:2025 Security Misconfiguration\"\n};\n\nconst seen = new Set();\nconst normalized = [];\nconst counts = { Critical: 0, High: 0, Medium: 0, Low: 0 };\nlet score = 100;\n\nfor (const f of rawFindings) {\n  const rawCat = String(f.owasp_category || \"\").trim();\n  const codeMatch = rawCat.match(/A(?:0[1-9]|10)/i);\n  const owaspCat = codeMatch ? catMap[codeMatch[0].toUpperCase()] : (rawCat || toolDefaultCat[tool.toLowerCase()] || \"A02:2025 Security Misconfiguration\");\n  const title = String(f.title || f.vulnerability_name || f.rule_id || \"Untitled Finding\").trim();\n  const sevRaw = String(f.severity || \"Medium\").trim().toLowerCase();\n  const severity = sevRaw === \"critical\" ? \"Critical\" : sevRaw === \"high\" ? \"High\" : sevRaw === \"low\" || sevRaw === \"info\" ? \"Low\" : \"Medium\";\n  const dedupKey = owaspCat + \"|\" + title + \"|\" + String(f.file_path || \"\");\n  if (seen.has(dedupKey)) continue;\n  seen.add(dedupKey);\n  counts[severity] += 1;\n  score -= (severity === \"Critical\" ? 20 : severity === \"High\" ? 14 : severity === \"Medium\" ? 8 : 3);\n  normalized.push({\n    owasp_category: owaspCat,\n    title: \"[\" + tool + \"] \" + title,\n    severity,\n    evidence: [f.file_path, f.line_number ? \"line \" + f.line_number : \"\", f.evidence || f.description || \"\"].filter(Boolean).join(\" — \").slice(0, 400),\n    remediation: String(f.remediation || \"Review scanner finding and apply OWASP Top 10:2025 mitigation.\")\n  });\n}\n\nconst finalScore = Math.max(0, Math.min(100, Math.round(score)));\nconst grade = finalScore >= 90 ? \"A\" : finalScore >= 80 ? \"B\" : finalScore >= 65 ? \"C\" : finalScore >= 50 ? \"D\" : \"F\";\n\nconst groqBody = {\n  model: \"llama-3.3-70b-versatile\",\n  temperature: 0.1,\n  response_format: { type: \"json_object\" },\n  messages: [\n    { role: \"system\", content: \"You are a Senior AppSec Architect. Summarize these external scanner findings in OWASP Top 10:2025 context without changing scanner severity. Return JSON with keys: executive_summary, false_positive_notes (array), prioritized_remediations (array of {title, priority, owasp_category, developer_guidance}).\" },\n    { role: \"user\", content: \"Scanner: \" + tool + \"\\nAsset: \" + appName + \" (\" + env + \")\\nScore: \" + finalScore + \"/100\\nFindings: \" + JSON.stringify(normalized.slice(0, 40)) }\n  ]\n};\n\nreturn [{ json: {\n  source_tool: tool,\n  app_name: appName,\n  target_url: targetUrl,\n  hostname,\n  environment: env,\n  owner_email: ownerEmail,\n  security_score: finalScore,\n  posture_grade: grade,\n  counts,\n  owasp_findings: normalized,\n  raw_payload: body,\n  groq_body: groqBody\n} }];"
+      },
+      "id": "norm-ext-scanner",
+      "name": "Normalize External Scanner Findings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        1280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "groq-ext-scanner",
+      "name": "Groq AI Scanner Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        1280
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "iW1ZkfITj78LwNk1",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH up_t AS (\n  INSERT INTO security_targets (target_url, hostname, owner_email, environment)\n  VALUES ($1, $2, $3, $4)\n  ON CONFLICT (target_url) DO UPDATE SET owner_email = EXCLUDED.owner_email, environment = EXCLUDED.environment\n  RETURNING target_id\n),\nins_scan AS (\n  INSERT INTO security_scans (target_id, scanned_url, http_status, uses_https, hsts_enabled, tls_grade_estimate, detected_stack, raw_headers, security_score, posture_grade, executive_summary, critical_count, high_count, medium_count, low_count)\n  SELECT target_id, $1, 0, true, false, 'N/A', jsonb_build_array('Scanner: ' || $5), '{}'::jsonb, $6, $7, $8, $9, $10, $11, $12 FROM up_t\n  RETURNING scan_id, security_score, posture_grade, critical_count, high_count, medium_count, low_count\n),\nins_raw AS (\n  INSERT INTO scan_tool_results (scan_id, source_tool, raw_payload)\n  SELECT scan_id, $5, $14::jsonb FROM ins_scan\n),\nins_ow AS (\n  INSERT INTO owasp_findings (scan_id, owasp_category, title, severity, evidence, remediation)\n  SELECT s.scan_id, (f->>'owasp_category'), (f->>'title'), (f->>'severity'), (f->>'evidence'), (f->>'remediation')\n  FROM ins_scan s, jsonb_array_elements($13::jsonb) f\n),\nins_ai AS (\n  INSERT INTO ai_reports (scan_id, model_name, executive_summary, full_report_json)\n  SELECT scan_id, 'llama-3.3-70b-versatile', $8, to_jsonb($15::text) FROM ins_scan\n)\nSELECT scan_id, security_score, posture_grade, critical_count, high_count, medium_count, low_count FROM ins_scan;",
+        "options": {
+          "queryReplacement": "={{ [$(\"Normalize External Scanner Findings\").first().json.target_url, $(\"Normalize External Scanner Findings\").first().json.hostname, $(\"Normalize External Scanner Findings\").first().json.owner_email, $(\"Normalize External Scanner Findings\").first().json.environment, $(\"Normalize External Scanner Findings\").first().json.source_tool, $(\"Normalize External Scanner Findings\").first().json.security_score, $(\"Normalize External Scanner Findings\").first().json.posture_grade, (() => { try { const c = JSON.parse(($json.choices?.[0]?.message?.content || \"{}\").replace(/^```json\\s*/i, \"\").replace(/```$/i, \"\").trim()); return c.executive_summary || (\"Ingested \" + $(\"Normalize External Scanner Findings\").first().json.owasp_findings.length + \" findings from \" + $(\"Normalize External Scanner Findings\").first().json.source_tool); } catch { return \"Ingested \" + $(\"Normalize External Scanner Findings\").first().json.owasp_findings.length + \" findings from \" + $(\"Normalize External Scanner Findings\").first().json.source_tool; } })(), $(\"Normalize External Scanner Findings\").first().json.counts.Critical, $(\"Normalize External Scanner Findings\").first().json.counts.High, $(\"Normalize External Scanner Findings\").first().json.counts.Medium, $(\"Normalize External Scanner Findings\").first().json.counts.Low, JSON.stringify($(\"Normalize External Scanner Findings\").first().json.owasp_findings), JSON.stringify($(\"Normalize External Scanner Findings\").first().json.raw_payload), JSON.stringify($json.choices?.[0]?.message?.content || \"{}\")] }}"
+        }
+      },
+      "id": "store-ext-scanner",
+      "name": "Store External Scanner Findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        944,
+        1280
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, ingested: true, scan: $json }) }}",
+        "options": {}
+      },
+      "id": "resp-ext-scanner",
+      "name": "Return Scanner Ingest JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1168,
+        1280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json || {};\nconst rawCategory = String(body.event_category || body.category || \"Suspicious Activity\").trim();\nconst allowed = [\"Authentication\", \"Privileged Action\", \"Application Error\", \"Suspicious Activity\"];\nconst category = allowed.find(c => c.toLowerCase() === rawCategory.toLowerCase()) || \"Suspicious Activity\";\nconst sevRaw = String(body.severity || \"Medium\").trim().toLowerCase();\nconst severity = sevRaw === \"critical\" ? \"Critical\" : sevRaw === \"high\" ? \"High\" : sevRaw === \"low\" ? \"Low\" : \"Medium\";\nconst source = String(body.source || \"application\").trim();\nconst message = String(body.message || body.description || \"Security event received\")\n  .replace(/(password|token|secret|authorization)\\s*[:=]\\s*[^\\s,;]+/gi, \"$1=[REDACTED]\");\nconst ownerEmail = String(body.owner_email || \"secops@localhost.local\").trim();\nconst shouldAlert = severity === \"Critical\" || severity === \"High\" || category === \"Suspicious Activity\";\n\nreturn [{ json: {\n  source,\n  event_category: category,\n  severity,\n  message,\n  actor: String(body.actor || body.user || \"unknown\"),\n  source_ip: String(body.source_ip || body.ip || \"unknown\"),\n  owner_email: ownerEmail,\n  should_alert: shouldAlert,\n  metadata: body.metadata || {}\n} }];"
+      },
+      "id": "norm-sec-event-a09",
+      "name": "Normalize Security Event (A09)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO security_events (source, event_category, severity, message, actor, source_ip, alert_triggered, metadata)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)\nRETURNING event_id, event_category, severity, alert_triggered, created_at;",
+        "options": {
+          "queryReplacement": "={{ [$json.source, $json.event_category, $json.severity, $json.message, $json.actor, $json.source_ip, $json.should_alert, JSON.stringify($json.metadata)] }}"
+        }
+      },
+      "id": "store-sec-event-a09",
+      "name": "Store Security Event (A09)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        720,
+        1504
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "operator": {
+                "operation": "true",
+                "type": "boolean",
+                "singleValue": true
+              },
+              "leftValue": "={{ $json.alert_triggered }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "is-high-risk-event-if",
+      "name": "Is High-Risk Security Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        944,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "secops@localhost.local",
+        "toEmail": "={{ $(\"Normalize Security Event (A09)\").first().json.owner_email }}",
+        "subject": "={{ \"[A09 Security Event] \" + $(\"Normalize Security Event (A09)\").first().json.severity + \" — \" + $(\"Normalize Security Event (A09)\").first().json.event_category }}",
+        "html": "={{ \"<h3>A09:2025 Security Event Alert</h3><p><b>Category:</b> \" + $(\"Normalize Security Event (A09)\").first().json.event_category + \" | <b>Severity:</b> \" + $(\"Normalize Security Event (A09)\").first().json.severity + \"</p><p><b>Source:</b> \" + $(\"Normalize Security Event (A09)\").first().json.source + \" | <b>Actor:</b> \" + $(\"Normalize Security Event (A09)\").first().json.actor + \" | <b>IP:</b> \" + $(\"Normalize Security Event (A09)\").first().json.source_ip + \"</p><p><b>Message:</b> \" + $(\"Normalize Security Event (A09)\").first().json.message + \"</p>\" }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "send-a09-event-alert",
+      "name": "Send A09 Security Event Alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1168,
+        1440
+      ],
+      "webhookId": "128be299-f843-47cf-8a6b-ed36dd5622ff",
+      "credentials": {
+        "smtp": {
+          "id": "eoaJolDZ11P4YVlA",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, event: $(\"Store Security Event (A09)\").first().json }) }}",
+        "options": {}
+      },
+      "id": "resp-sec-event-a09",
+      "name": "Return Security Event JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1392,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS ai_reports (\n  report_id SERIAL PRIMARY KEY,\n  scan_id INTEGER REFERENCES security_scans(scan_id) ON DELETE CASCADE,\n  model_name TEXT NOT NULL DEFAULT 'llama-3.3-70b-versatile',\n  executive_summary TEXT,\n  threat_model_notes JSONB DEFAULT '[]'::jsonb,\n  false_positive_notes JSONB DEFAULT '[]'::jsonb,\n  full_report_json JSONB DEFAULT '{}'::jsonb,\n  created_at TIMESTAMPTZ DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS scan_tool_results (\n  result_id SERIAL PRIMARY KEY,\n  scan_id INTEGER REFERENCES security_scans(scan_id) ON DELETE CASCADE,\n  source_tool TEXT NOT NULL,\n  raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb,\n  created_at TIMESTAMPTZ DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS security_events (\n  event_id SERIAL PRIMARY KEY,\n  source TEXT NOT NULL,\n  event_category TEXT NOT NULL,\n  severity TEXT NOT NULL,\n  message TEXT NOT NULL,\n  actor TEXT,\n  source_ip TEXT,\n  alert_triggered BOOLEAN DEFAULT FALSE,\n  metadata JSONB DEFAULT '{}'::jsonb,\n  created_at TIMESTAMPTZ DEFAULT NOW()\n);\n\nCREATE OR REPLACE VIEW v_owasp_category_summary AS\nSELECT owasp_category, severity, status, COUNT(*)::int AS finding_count\nFROM owasp_findings\nGROUP BY owasp_category, severity, status;\n\nCREATE OR REPLACE VIEW v_severity_distribution AS\nSELECT severity, COUNT(*)::int AS total_findings,\n       COUNT(*) FILTER (WHERE status != 'Remediated')::int AS open_findings\nFROM owasp_findings\nGROUP BY severity;\n\nSELECT 'ok' AS schema_status, NOW() AS initialized_at;",
+        "options": {}
+      },
+      "id": "bootstrap-owasp-schema",
+      "name": "Bootstrap OWASP 2025 Schema",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        1728
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PNnSydSadx2exz3M",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, schema: $json, tables_ensured: [\"ai_reports\", \"scan_tool_results\", \"security_events\"], views_ensured: [\"v_owasp_category_summary\", \"v_severity_distribution\"] }) }}",
+        "options": {}
+      },
+      "id": "resp-schema-init",
+      "name": "Return Schema Init JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        1728
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "OWASP Security Assessment Form": {
+      "main": [
+        [
+          {
+            "node": "Validate URL & SSRF Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate URL & SSRF Guard": {
+      "main": [
+        [
+          {
+            "node": "Is URL Valid & Safe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is URL Valid & Safe?": {
+      "main": [
+        [
+          {
+            "node": "Upsert Security Target",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Has Target URL?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Rejected Target",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Security Target": {
+      "main": [
+        [
+          {
+            "node": "Merge Target Meta & HTTP Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Target Meta & HTTP Response": {
+      "main": [
+        [
+          {
+            "node": "Analyze Headers, Cookies, TLS & OWASP Map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Passive HTTP GET (Headers & Cookies)": {
+      "main": [
+        [
+          {
+            "node": "Merge Target Meta & HTTP Response",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "Persist Security Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Headers, Cookies, TLS & OWASP Map": {
+      "main": [
+        [
+          {
+            "node": "Groq AI Executive Summary & Remediation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq AI Executive Summary & Remediation": {
+      "main": [
+        [
+          {
+            "node": "Merge AI Report & Prepare DB Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Merge AI Report & Prepare DB Payload": {
+      "main": [
+        [
+          {
+            "node": "Store Scan, Headers, Cookies & OWASP Findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Security Dashboard API (POST /owasp-api)": {
+      "main": [
+        [
+          {
+            "node": "Route Security API Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Security API Action": {
+      "main": [
+        [
+          {
+            "node": "Fetch Scans & OWASP Findings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Finding Remediation Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normalize External Scanner Findings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normalize Security Event (A09)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Bootstrap OWASP 2025 Schema",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return 400 Invalid Security Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Scans & OWASP Findings": {
+      "main": [
+        [
+          {
+            "node": "Return Security JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Finding Remediation Status": {
+      "main": [
+        [
+          {
+            "node": "Return Remediation Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OWASP Workflow Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Persist Security Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Target URL?": {
+      "main": [
+        [
+          {
+            "node": "Passive HTTP GET (Headers & Cookies)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Static-Only HTTP Placeholder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Static-Only HTTP Placeholder": {
+      "main": [
+        [
+          {
+            "node": "Merge Target Meta & HTTP Response",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Store Scan, Headers, Cookies & OWASP Findings": {
+      "main": [
+        [
+          {
+            "node": "Has Critical or High Findings?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Compute Daily Security KPIs for Metabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Critical or High Findings?": {
+      "main": [
+        [
+          {
+            "node": "Send Security Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Security Error Log": {
+      "main": [
+        [
+          {
+            "node": "Send Workflow Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize External Scanner Findings": {
+      "main": [
+        [
+          {
+            "node": "Groq AI Scanner Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq AI Scanner Report": {
+      "main": [
+        [
+          {
+            "node": "Store External Scanner Findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store External Scanner Findings": {
+      "main": [
+        [
+          {
+            "node": "Return Scanner Ingest JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Security Event (A09)": {
+      "main": [
+        [
+          {
+            "node": "Store Security Event (A09)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Security Event (A09)": {
+      "main": [
+        [
+          {
+            "node": "Is High-Risk Security Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is High-Risk Security Event?": {
+      "main": [
+        [
+          {
+            "node": "Send A09 Security Event Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Security Event JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send A09 Security Event Alert": {
+      "main": [
+        [
+          {
+            "node": "Return Security Event JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bootstrap OWASP 2025 Schema": {
+      "main": [
+        [
+          {
+            "node": "Return Schema Init JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Kolkata",
+    "executionTimeout": 300,
+    "availableInMCP": true
+  },
+  "versionId": "e8ccde6f-6eb5-4c12-882b-83de0ad4a642",
+  "meta": {
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "instanceId": "75b04ff0b0c0627bce3d956ec396058d2a24c67cb90ae0af48557143d88fae08"
+  },
+  "nodeGroups": [
+    {
+      "id": "b847ee4d-9d27-4262-8b9c-0f3bf0a2af89",
+      "name": "Daily Metabase Analytics Rollup",
+      "nodeIds": [
+        "65eded0d-d2da-4de2-8607-8a189cc4912f"
+      ],
+      "description": "Snapshots daily security score, HTTPS adoption, and remediation progress"
+    },
+    {
+      "id": "deb00e79-4072-4555-ba7a-169b457d83ba",
+      "name": "Unified Security API & Ingestion",
+      "nodeIds": [
+        "2e8a1488-d42e-4a93-a88b-da72fb29bbb1",
+        "2f20905e-84a8-4bc8-802e-2034ff6c9b05",
+        "1d50d2a0-7a7f-4bcb-a337-8634d1123b41",
+        "e1498dad-5fcb-46f7-92d9-cc11ee582cee",
+        "73b86556-ff28-4c27-a8f9-ae8d42f08955",
+        "norm-ext-scanner",
+        "groq-ext-scanner",
+        "store-ext-scanner",
+        "resp-ext-scanner",
+        "norm-sec-event-a09",
+        "store-sec-event-a09",
+        "is-high-risk-event-if",
+        "send-a09-event-alert",
+        "resp-sec-event-a09",
+        "bootstrap-owasp-schema",
+        "resp-schema-init",
+        "481caf78-dd20-477d-b099-fec78c1aeea7"
+      ],
+      "description": "Routes Dashboard queries, Remediation updates, CI/CD scanner ingestion, A09 security events, and schema init"
+    },
+    {
+      "id": "63222eb9-25e3-4394-8607-131e3ea6694e",
+      "name": "Workflow Error Monitoring",
+      "nodeIds": [
+        "41c49bde-4787-4a82-b6d2-a59a1f15b52c",
+        "send-wf-error-email"
+      ],
+      "description": "Logs n8n execution failures to PostgreSQL and sends SMTP failure alerts"
+    }
+  ],
+  "id": "kHLZHObTyTdmzFcO",
+  "tags": []
+}
